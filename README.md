@@ -12,13 +12,13 @@ Clipify is a Windows instant replay app built with Rust, Tauri, and React. It ke
 
 Search recent captures, check the current recording state, and open a clip for editing.
 
-![Clipify clip library](assets/screenshots/clip-library.png)
+![Clipify clip library](assets/screenshots/clip-library-wide.png)
 
 ### Audio tracks
 
 Keep Gaming, Chat, Media, and other outputs on separate tracks for the clip editor.
 
-![Clipify audio track settings](assets/screenshots/audio-settings.png)
+![Clipify audio track settings](assets/screenshots/audio-settings-wide.png)
 
 ## Features
 
