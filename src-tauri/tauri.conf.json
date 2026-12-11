@@ -1,0 +1,106 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Clipify",
+  "version": "2.4.1",
+  "identifier": "dev.clipify.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Clipify",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 520,
+        "resizable": true,
+        "decorations": false,
+        "transparent": false,
+        "shadow": true,
+        "center": true,
+        "visible": false,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "hud",
+        "title": "Clipify HUD",
+        "url": "index.html?hud=1",
+        "width": 540,
+        "height": 64,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "dragDropEnabled": false,
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$VIDEO/Clipify/**",
+          "$HOME/Videos/Clipify/**",
+          "$VIDEO/ClipFlow/**",
+          "$HOME/Videos/ClipFlow/**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "createUpdaterArtifacts": false,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "German"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      },
+      "wix": {
+        "language": "de-DE"
+      }
+    },
+    "shortDescription": "Leichtgewichtiges Instant-Replay-Clipping für Windows",
+    "longDescription": "Clipify hält die letzten Sekunden deines Bildschirms in einem GPU-kodierten Ringpuffer und speichert sie per Hotkey als MP4 – mit getrennten Tonspuren für Mikrofon und Anwendungen.",
+    "publisher": "Clipify"
+  },
+  "plugins": {
+    "fs": {
+      "requireLiteralLeadingDot": false
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCOTUwN0FGNDcwNEQ3QTMKUldTajF3Ukhyd2VWZTZDeno2SGY4cTFMMk84TzZrcXNoVUY1dEpxT1FIVEwzb0hQL3NkM2R6VU8K",
+      "endpoints": [
+        "https://github.com/muheyyy/Clipify/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

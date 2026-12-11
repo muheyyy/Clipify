@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ClipsView } from "./components/ClipsView";
+import { SettingsView } from "./components/SettingsView";
+import { Icon } from "./components/ui";
+import { api, CHANNELS, DEFAULT_SETTINGS, invoke, listen } from "./lib/bridge";
+import { formatDuration } from "./lib/format";
+import { playSaveSound } from "./lib/sound";
+import { applyLanguage } from "./lib/i18n";
+import { applyUi, uiPrefs } from "./lib/theme";
+import type { AppSettings, ClipMetadata, ClipSavedPayload, EngineStats } from "./lib/types";
+
+/** Settings that only take effect when the capture engine restarts. */
+const RESTART_KEYS: (keyof AppSettings)[] = [
+  "targetFps",
+  "bitrateKbps",
+  "codec",
+  "monitorIndex",
+  "outputHeight",
+  "streamerOutputDeviceId",
+];
+
+/** Track layout without volumes: volume edits apply live, the rest restarts. */
+const trackLayout = (s: AppSettings) =>
+    JSON.stringify(s.audioTracks.map((t) => [t.enabled, t.name, t.source, t.apps, t.deviceId, t.noiseSuppression, t.sendToStream, t.streamVolume, t.sendToMonitor, t.monitorVolume]));
+
+type Toast = { id: number; msg: string; error?: boolean };
+
+export default function App() {
+  const isHud = new URLSearchParams(location.search).has("hud");
+  return isHud ? <Hud /> : <Main />;
+}
+
+function Main() {
+  const [tab, setTab] = useState<"clips" | "settings">("clips");
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [stats, setStats] = useState<EngineStats | null>(null);
+  const [clips, setClips] = useState<ClipMetadata[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const notify = useCallback((msg: string, error = false) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-3), { id, msg, error }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), error ? 6000 : 2800);
+  }, []);
+
+  const refreshClips = useCallback(() => {
+    api.clips().then(setClips).catch((e) => notify(String(e), true));
+  }, [notify]);
+
+  // Boot: settings, clips, live events.
+  useEffect(() => {
+    api.getSettings().then(async (s) => {
+      setSettings(s);
+      // Old ClipFlow features that relied on the removed UI loops are turned
+      // off so they can't silently gate the buffer.
+      if (s.privacyPauseWhenUnfocused || s.adaptiveEco || s.autoSwitchProfiles) {
+        setSettings(
+          await api.updateSettings({ privacyPauseWhenUnfocused: false, adaptiveEco: false, autoSwitchProfiles: false }),
+        );
+      }
+      if (s.autoCleanupDays > 0) {
+        await invoke<number>("cleanup_old_clips", { days: s.autoCleanupDays }).catch(() => 0);
+      }
+      refreshClips();
+    });
+    api.stats().then(setStats).catch(() => undefined);
+
+    const subs = [
+      listen<EngineStats>(CHANNELS.stats, setStats),
+      listen<EngineStats>(CHANNELS.bufferState, setStats),
+      listen<AppSettings>(CHANNELS.settings, setSettings),
+      listen<string>(CHANNELS.error, (m) => notify(m, true)),
+      listen<null>(CHANNELS.clipsChanged, () => refreshClips()),
+      listen<string>(CHANNELS.screenshot, () => notify("Screenshot gespeichert")),
+      listen<ClipSavedPayload>(CHANNELS.clipSaved, (p) => {
+        if (settingsRef.current.playSaveSound) playSaveSound();
+        notify(`Clip gespeichert · ${formatDuration(p.clip.duration_seconds)}`);
+        setClips((c) => [p.clip, ...c.filter((x) => x.path !== p.clip.path)]);
+      }),
+    ];
+    return () => subs.forEach((p) => void p.then((un) => un()));
+  }, [notify, refreshClips]);
+
+  // Appearance follows settings.ui (and the OS theme when set to "system").
+  useEffect(() => {
+    const prefs = uiPrefs(settings);
+    applyUi(prefs);
+    const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+    const on = () => applyUi(prefs);
+    mq?.addEventListener("change", on);
+    return () => mq?.removeEventListener("change", on);
+  }, [settings]);
+
+  useLayoutEffect(() => applyLanguage(uiPrefs(settings).language), [settings.ui]);
+
+  const recording = !!stats && stats.state !== "idle" && stats.state !== "error";
+
+  // Overlay visibility follows the recording state.
+  useEffect(() => {
+    void api.setHud(settings.hudEnabled && recording).catch(() => undefined);
+  }, [settings.hudEnabled, recording]);
+
+  const patch = useCallback(
+    async (p: Partial<AppSettings>) => {
+      try {
+        const prev = settingsRef.current;
+        const next = await api.updateSettings(p);
+        setSettings(next);
+        const needsRestart =
+          RESTART_KEYS.some((k) => k in p) || ("audioTracks" in p && trackLayout(prev) !== trackLayout(next));
+        const live = await api.stats().catch(() => null);
+        if (needsRestart && live && live.state !== "idle") {
+          await api.stop();
+          setStats(await api.start(next));
+          notify("Aufnahme mit neuen Einstellungen neu gestartet");
+        }
+      } catch (e) {
+        notify(String(e), true);
+      }
+    },
+    [notify],
+  );
+
+  const toggleRecording = async () => {
+    try {
+      setStats(recording ? await api.stop() : await api.start(settings));
+    } catch (e) {
+      notify(String(e), true);
+    }
+  };
+
+  const saveClip = async () => {
+    try {
+      await api.saveClip();
+    } catch (e) {
+      notify(String(e), true);
+    }
+  };
+
+  return (
+    <div className="app">
+      <header className="titlebar" data-tauri-drag-region>
+        <div className="brand" data-tauri-drag-region>
+          <span className="brand-mark" />
+          Clipify
+        </div>
+        <div className="tabs" role="tablist" style={{ marginLeft: 12 }}>
+          <button role="tab" aria-selected={tab === "clips"} onClick={() => setTab("clips")}>
+            Clips
+          </button>
+          <button role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>
+            Einstellungen
+          </button>
+        </div>
+        <div className="spacer" data-tauri-drag-region />
+
+        {settings.audioTracks.some((t) => t.enabled && (t.source === "mic" || t.source === "input")) && (
+          <button
+            className="btn icon ghost"
+            title={settings.micMuted ? "Mikrofon aktivieren" : "Mikrofon stummschalten"}
+            onClick={() => void api.toggleMic()}
+            style={settings.micMuted ? { color: "var(--danger)" } : undefined}
+          >
+            <Icon name={settings.micMuted ? "micOff" : "mic"} />
+          </button>
+        )}
+        <button className="btn icon ghost" title="Screenshot" onClick={() => void api.screenshot()}>
+          <Icon name="camera" />
+        </button>
+        <div className="winctl">
+          <button onClick={() => void api.win.minimize()} aria-label="Minimieren">
+            <Icon name="min" size={14} />
+          </button>
+          <button onClick={() => void api.win.maximize()} aria-label="Maximieren">
+            <Icon name="max" size={12} />
+          </button>
+          <button
+            className="close"
+            aria-label="Schließen"
+            onClick={() => void (settings.minimizeToTray ? api.win.hide() : api.quit())}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      </header>
+
+      <main>
+        {tab === "clips" ? (
+          <ClipsView
+            clips={clips}
+            settings={settings}
+            stats={stats}
+            recording={recording}
+            onToggleRecording={toggleRecording}
+            onSaveClip={saveClip}
+            onPatch={patch}
+            showMeta={uiPrefs(settings).showMeta}
+            onChanged={refreshClips}
+            notify={notify}
+          />
+        ) : (
+          <SettingsView settings={settings} stats={stats} patch={patch} />
+        )}
+      </main>
+
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.error ? "error" : ""}`}>
+            <span className="dot" />
+            {t.msg}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Tiny always-on-top recording pill (separate "hud" window). */
+function Hud() {
+  const [stats, setStats] = useState<EngineStats | null>(null);
+  useEffect(() => {
+    document.documentElement.classList.add("hud");
+    api.getSettings().then((s) => applyUi(uiPrefs(s))).catch(() => undefined);
+    const un = listen<EngineStats>(CHANNELS.stats, setStats);
+    return () => void un.then((f) => f());
+  }, []);
+  return (
+    <div className="hud" data-tauri-drag-region>
+      <span className="dot" />
+      REC {formatDuration(stats?.buffered_seconds ?? 0)}
+    </div>
+  );
+}
