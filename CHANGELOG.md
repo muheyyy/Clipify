@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.3
+
+- Show the recorder's normal buffering state as Recording and allow saving once frames are available.
+
 ## 2.4.2
 
 - Save local crash and capture logs in `%LOCALAPPDATA%\\Clipify\\logs`, with an Open logs button in Settings.

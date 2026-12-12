@@ -1,6 +1,6 @@
 [package]
 name = "clipify"
-version = "2.4.2"
+version = "2.4.3"
 description = "Clipify - zero-bloat, privacy-first instant replay & game clipping for Windows"
 authors = ["Clipify Contributors"]
 license = "MIT"

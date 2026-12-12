@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { dragOut } from "../lib/mixer";
 import { api } from "../lib/bridge";
+import { canSaveClip, captureLabel } from "../lib/captureStatus";
 import { formatBytes, formatDuration, formatRelativeTime } from "../lib/format";
 import type { AppSettings, ClipMetadata } from "../lib/types";
 import type { EngineStats, ForegroundGame } from "../lib/types";
@@ -60,16 +61,11 @@ export function ClipsView({
   const activePreset = matchPreset(settings);
   const presetLabel = en ? activePreset.toUpperCase() : (QUALITY_PRESETS.find((p) => p.id === activePreset)?.label ?? "Eigene").toUpperCase();
   const recovering = stats?.state === "recovering";
-  const buffering = stats?.state === "buffering";
-  const captureLabel = recovering ? (en ? "Reconnecting display…" : "Bildschirm wird neu verbunden…")
-    : buffering ? (en ? "Starting capture…" : "Aufnahme startet…")
-    : recording ? `${en ? "Recording" : "Aufnahme läuft"} · ${Math.round(stats?.buffered_seconds ?? 0)}s`
-    : (en ? "Capture paused" : "Aufnahme pausiert");
   const dashboard = <div className="capture-dashboard">
-    <button className={`capture-state ${recording && !recovering ? "live" : ""}`} onClick={onToggleRecording}><span className="dot" />{captureLabel}</button>
+    <button className={`capture-state ${recording && !recovering ? "live" : ""}`} onClick={onToggleRecording}><span className="dot" />{captureLabel(stats, en)}</button>
     <div className="capture-activity"><Icon name="game" /><span>{activity ? (en ? "Activity" : "Aktivität") : (en ? "Recent game" : "Letztes Spiel")}</span><strong>{activity?.title || clips.find((c) => c.game)?.game || (en ? "No game detected" : "Kein Spiel erkannt")}</strong></div>
     <button className="capture-preset" onClick={cyclePreset} title={en ? "Switch quality preset and restart recording" : "Qualität wechseln und Aufnahme neu starten"}><span>{en ? "Quality" : "Qualität"}</span><strong>{presetLabel}</strong><small>{settings.outputHeight ? `${settings.outputHeight}p` : (en ? "Native" : "Nativ")} · {settings.targetFps} fps</small></button>
-    <button className="btn primary" disabled={!recording || recovering || buffering} onClick={onSaveClip}><Icon name="record" size={12} />{en ? "Save clip" : "Clip speichern"}</button>
+    <button className="btn primary" disabled={!canSaveClip(stats)} onClick={onSaveClip}><Icon name="record" size={12} />{en ? "Save clip" : "Clip speichern"}</button>
   </div>;
 
   const list = useMemo(() => {
