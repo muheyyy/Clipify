@@ -98,6 +98,16 @@ select {
   flex-direction: column;
   height: 100%;
 }
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 13px;
+}
 
 .titlebar {
   height: 48px;

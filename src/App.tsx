@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { ClipsView } from "./components/ClipsView";
 import { SettingsView } from "./components/SettingsView";
 import { Icon } from "./components/ui";
@@ -7,6 +8,7 @@ import { formatDuration } from "./lib/format";
 import { playSaveSound } from "./lib/sound";
 import { applyLanguage } from "./lib/i18n";
 import { applyUi, uiPrefs } from "./lib/theme";
+import { checkGitHubRelease, type UpdateState } from "./lib/update";
 import type { AppSettings, ClipMetadata, ClipSavedPayload, EngineStats } from "./lib/types";
 
 /** Settings that only take effect when the capture engine restarts. */
@@ -30,12 +32,20 @@ export default function App() {
   return isHud ? <Hud /> : <Main />;
 }
 
+window.addEventListener("error", (event) => {
+  void invoke("report_frontend_error", { message: `${event.message}\n${event.error?.stack ?? ""}` }).catch(() => undefined);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  void invoke("report_frontend_error", { message: `Unhandled rejection: ${String(event.reason)}` }).catch(() => undefined);
+});
+
 function Main() {
   const [tab, setTab] = useState<"clips" | "settings">("clips");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [stats, setStats] = useState<EngineStats | null>(null);
   const [clips, setClips] = useState<ClipMetadata[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [update, setUpdate] = useState<UpdateState | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -48,6 +58,22 @@ function Main() {
   const refreshClips = useCallback(() => {
     api.clips().then(setClips).catch((e) => notify(String(e), true));
   }, [notify]);
+
+  const checkUpdates = useCallback(async () => {
+    setUpdate({ status: "checking" });
+    const installed = await getVersion().catch(() => null);
+    if (!installed) {
+      setUpdate({ status: "error", message: "Could not read the installed version" });
+      return;
+    }
+    setUpdate(await checkGitHubRelease(installed));
+  }, []);
+
+  useEffect(() => {
+    void checkUpdates();
+    const timer = window.setInterval(() => void checkUpdates(), 24 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [checkUpdates]);
 
   // Boot: settings, clips, live events.
   useEffect(() => {
@@ -186,6 +212,10 @@ function Main() {
         </div>
       </header>
 
+      {update?.status === "available" && <div className="update-banner">
+        <span>Clipify {update.version} {uiPrefs(settings).language === "en" ? "is available" : "ist verfügbar"}</span>
+        <button className="btn" onClick={() => void api.openReleasesPage()}>{uiPrefs(settings).language === "en" ? "View release" : "Release ansehen"}</button>
+      </div>}
       <main>
         {tab === "clips" ? (
           <ClipsView
@@ -201,7 +231,7 @@ function Main() {
             notify={notify}
           />
         ) : (
-          <SettingsView settings={settings} stats={stats} patch={patch} />
+          <SettingsView settings={settings} stats={stats} patch={patch} update={update} checkUpdates={checkUpdates} />
         )}
       </main>
 

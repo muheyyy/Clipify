@@ -5,6 +5,7 @@ import { api } from "../lib/bridge";
 import { ACCENTS, QUALITY_PRESETS, estimateMb, matchPreset, uiPrefs } from "../lib/theme";
 import type { AppSettings, EngineStats, MonitorInfo, UiPrefs } from "../lib/types";
 import { VENDOR_LABEL } from "../lib/types";
+import type { UpdateState } from "../lib/update";
 import { AudioTracks } from "./AudioTracks";
 import { HotkeyInput, Icon, Row, Section, Seg, Slider, Switch } from "./ui";
 
@@ -25,10 +26,14 @@ export function SettingsView({
   settings,
   stats,
   patch,
+  update,
+  checkUpdates,
 }: {
   settings: AppSettings;
   stats: EngineStats | null;
   patch: (p: Partial<AppSettings>) => Promise<void>;
+  update: UpdateState | null;
+  checkUpdates: () => Promise<void>;
 }) {
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [version, setVersion] = useState<string>("");
@@ -271,6 +276,13 @@ export function SettingsView({
 
         <Section id="system" title="System">
           <Row label="Version"><span className="value">Clipify {version || "…"}</span></Row>
+          <Row label={ui.language === "en" ? "Check for updates" : "Nach Updates suchen"} hint={update?.status === "available" ? (ui.language === "en" ? `Clipify ${update.version} is available on GitHub` : `Clipify ${update.version} ist auf GitHub verfügbar`) : update?.status === "current" ? (ui.language === "en" ? "You're on the latest release" : "Du hast die neueste Version") : update?.status === "error" ? (ui.language === "en" ? `Could not check GitHub: ${update.message}` : `GitHub konnte nicht geprüft werden: ${update.message}`) : (ui.language === "en" ? "Checks GitHub releases at startup and once a day" : "Prüft GitHub-Releases beim Start und einmal täglich")}>
+            <button className="btn" disabled={update?.status === "checking"} onClick={() => void checkUpdates()}>{update?.status === "checking" ? (ui.language === "en" ? "Checking…" : "Prüfe…") : (ui.language === "en" ? "Check now" : "Jetzt prüfen")}</button>
+            {update?.status === "available" && <button className="btn" onClick={() => void api.openReleasesPage()}>{ui.language === "en" ? "View release" : "Release ansehen"}</button>}
+          </Row>
+          <Row label="Diagnoseprotokolle" hint="Lokale Aufnahme- und Absturzmeldungen; keine automatische Übertragung">
+            <button className="btn" onClick={() => void api.openLogFolder()}>Öffnen</button>
+          </Row>
           <Row label="Mit Windows starten">
             <Switch checked={settings.launchAtStartup} onChange={(v) => void patch({ launchAtStartup: v })} />
           </Row>

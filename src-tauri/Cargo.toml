@@ -1,6 +1,6 @@
 [package]
 name = "clipify"
-version = "2.4.1"
+version = "2.4.2"
 description = "Clipify - zero-bloat, privacy-first instant replay & game clipping for Windows"
 authors = ["Clipify Contributors"]
 license = "MIT"
@@ -44,8 +44,7 @@ parking_lot = "0.12.3"
 crossbeam-channel = "0.5.13"
 once_cell = "1.20.2"
 thiserror = "2.0.6"
-log = "0.4.22"
-env_logger = "0.11.5"
+log = { version = "0.4.22", features = ["std"] }
 chrono = { version = "0.4.39", features = ["clock"] }
 base64 = "0.22.1"
 

@@ -387,8 +387,9 @@ impl RollingRingBuffer {
 
     pub fn span_seconds(&self) -> f32 {
         match (self.video.front(), self.video.back()) {
-            (Some(a), Some(b)) => ((b.pts_hns + b.duration_hns - a.pts_hns) as f64
-                / HNS_PER_SECOND as f64) as f32,
+            (Some(a), Some(b)) => {
+                ((b.pts_hns + b.duration_hns - a.pts_hns) as f64 / HNS_PER_SECOND as f64) as f32
+            }
             _ => 0.0,
         }
     }
@@ -507,9 +508,27 @@ impl SharedState {
 
     fn fail(&self, msg: impl Into<String>) {
         let msg = msg.into();
-        log::error!("[clipflow::recorder] {msg}");
+        log::error!("[clipify::recorder] {msg}");
         *self.last_error.write() = Some(msg);
         self.set_state(EngineState::Error);
+    }
+
+    fn recover(&self, msg: impl Into<String>) {
+        let msg = msg.into();
+        let mut last = self.last_error.write();
+        if last.as_deref() != Some(msg.as_str()) {
+            log::warn!("[clipify::recorder] recovering: {msg}");
+            *last = Some(msg);
+        }
+        self.set_state(EngineState::Recovering);
+    }
+
+    fn begin_rebuild(&self, reason: impl Into<String>) {
+        self.device_resets.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.ring.lock().clear();
+        *self.capture_fps.write() = 0.0;
+        self.recover(reason);
     }
 }
 
@@ -518,6 +537,30 @@ fn ring_cap_mb(buffer_seconds: u32, bitrate_kbps: u32) -> usize {
     // cuts. Clamped so a mis-typed config can never eat the machine's RAM.
     let nominal = (buffer_seconds as u64 * bitrate_kbps as u64) / 8 / 1024;
     ((nominal as f64 * 1.6) as usize).clamp(24, 1536)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn rebuild_discards_old_frames_and_keeps_capture_recoverable() {
+        let shared = SharedState::new(&RecorderConfig::default());
+        shared.ring.lock().push(EncodedPacket {
+            track: TrackKind::Video,
+            data: Arc::from(vec![1u8].into_boxed_slice()),
+            pts_hns: 0,
+            duration_hns: HNS_PER_SECOND / 60,
+            keyframe: true,
+            generation: 1,
+        });
+        assert_eq!(shared.ring.lock().video_frames(), 1);
+        shared.begin_rebuild("display mode changed");
+        assert_eq!(*shared.state.read(), EngineState::Recovering);
+        assert_eq!(shared.ring.lock().video_frames(), 0);
+        assert_eq!(shared.generation.load(Ordering::Acquire), 2);
+        assert_eq!(shared.device_resets.load(Ordering::Relaxed), 1);
+    }
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -610,14 +653,20 @@ impl CaptureEngine {
                 / 1.0e6) as f32,
             dropped_frames: self.shared.dropped_frames.load(Ordering::Relaxed),
             device_resets: self.shared.device_resets.load(Ordering::Relaxed),
-            audio_system: cfg
-                .audio_tracks
-                .iter()
-                .any(|t| !matches!(t.source, crate::media::audio::TrackSource::Mic | crate::media::audio::TrackSource::Input { .. })),
-            audio_mic: cfg
-                .audio_tracks
-                .iter()
-                .any(|t| matches!(t.source, crate::media::audio::TrackSource::Mic | crate::media::audio::TrackSource::Input { .. })),
+            audio_system: cfg.audio_tracks.iter().any(|t| {
+                !matches!(
+                    t.source,
+                    crate::media::audio::TrackSource::Mic
+                        | crate::media::audio::TrackSource::Input { .. }
+                )
+            }),
+            audio_mic: cfg.audio_tracks.iter().any(|t| {
+                matches!(
+                    t.source,
+                    crate::media::audio::TrackSource::Mic
+                        | crate::media::audio::TrackSource::Input { .. }
+                )
+            }),
             audio_drift_ms: *self.shared.audio_drift_ms.read(),
             audio_error: self.audio_error.lock().clone(),
             privacy_active: self.shared.privacy_gate.load(Ordering::Acquire),
@@ -642,7 +691,10 @@ impl CaptureEngine {
 
         {
             let mut ring = self.shared.ring.lock();
-            *ring = RollingRingBuffer::new(cfg.buffer_seconds, ring_cap_mb(cfg.buffer_seconds, cfg.bitrate_kbps));
+            *ring = RollingRingBuffer::new(
+                cfg.buffer_seconds,
+                ring_cap_mb(cfg.buffer_seconds, cfg.bitrate_kbps),
+            );
         }
         *self.config.write() = cfg.clone();
         *self.shared.last_error.write() = None;
@@ -682,8 +734,7 @@ impl CaptureEngine {
             ) {
                 Ok(a) => *self.audio.lock() = Some(a),
                 Err(e) => {
-                    *self.audio_error.lock() =
-                        Some(format!("audio thread could not start: {e}"));
+                    *self.audio_error.lock() = Some(format!("audio thread could not start: {e}"));
                     log::warn!("[clipify::audio] disabled: {e}");
                 }
             }
@@ -781,7 +832,9 @@ impl CaptureEngine {
     }
 
     pub fn simulate_device_loss(&self) {
-        self.shared.force_device_reset.store(true, Ordering::Release);
+        self.shared
+            .force_device_reset
+            .store(true, Ordering::Release);
     }
 
     /// The Alt+C path. Target: < 50 ms wall clock for a 60 s 1080p60 buffer.
@@ -888,16 +941,19 @@ mod win {
     use windows::Win32::Graphics::Dxgi::*;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-    use windows::Win32::System::Performance::{
-        QueryPerformanceCounter, QueryPerformanceFrequency,
-    };
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
 
     pub(super) fn hr(e: windows::core::Error) -> RecorderError {
-        RecorderError::Win(format!("{} (0x{:08X})", e.message(), e.code().0 as u32))
+        let message = format!("{} (0x{:08X})", e.message(), e.code().0 as u32);
+        if is_device_lost(&e) {
+            RecorderError::DeviceLost(message)
+        } else {
+            RecorderError::Win(message)
+        }
     }
 
     /// The four HRESULTs that mean "throw everything away and start over".
@@ -1093,14 +1149,6 @@ mod win {
                 vram_mb: (adesc.DedicatedVideoMemory / (1024 * 1024)) as u64,
             })
         }
-
-        /// Re-arms Desktop Duplication after another process took the lock
-        /// (full-screen mode switch, UAC prompt, Ctrl+Alt+Del, driver TDR...).
-        pub fn reacquire_duplication(&mut self, monitor_index: u32) -> RResult<()> {
-            let rebuilt = Self::create(monitor_index)?;
-            *self = rebuilt;
-            Ok(())
-        }
     }
 
     // --------------------------------------------- BGRA ➜ NV12 on the GPU
@@ -1134,10 +1182,16 @@ mod win {
 
                 let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                     InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                    InputFrameRate: DXGI_RATIONAL { Numerator: fps, Denominator: 1 },
+                    InputFrameRate: DXGI_RATIONAL {
+                        Numerator: fps,
+                        Denominator: 1,
+                    },
                     InputWidth: src_w,
                     InputHeight: src_h,
-                    OutputFrameRate: DXGI_RATIONAL { Numerator: fps, Denominator: 1 },
+                    OutputFrameRate: DXGI_RATIONAL {
+                        Numerator: fps,
+                        Denominator: 1,
+                    },
                     OutputWidth: dst_w,
                     OutputHeight: dst_h,
                     Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
@@ -1146,9 +1200,7 @@ mod win {
                 let enumerator = vdevice
                     .CreateVideoProcessorEnumerator(&content_desc)
                     .map_err(hr)?;
-                let processor = vdevice
-                    .CreateVideoProcessor(&enumerator, 0)
-                    .map_err(hr)?;
+                let processor = vdevice.CreateVideoProcessor(&enumerator, 0).map_err(hr)?;
 
                 // Game capture is full-range RGB going to limited-range NV12;
                 // getting this wrong is the classic "washed out clip" bug.
@@ -1172,7 +1224,10 @@ mod win {
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_NV12,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
                     Usage: D3D11_USAGE_DEFAULT,
                     BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
                     CPUAccessFlags: 0,
@@ -1240,9 +1295,9 @@ mod win {
                     ..Default::default()
                 };
 
-                let result = self
-                    .vcontext
-                    .VideoProcessorBlt(&self.processor, &self.out_view, 0, &[stream]);
+                let result =
+                    self.vcontext
+                        .VideoProcessorBlt(&self.processor, &self.out_view, 0, &[stream]);
 
                 result.map_err(hr)
             }
@@ -1371,10 +1426,7 @@ mod win {
                     manager.ok_or_else(|| RecorderError::Other("no dxgi manager".into()))?;
                 manager.ResetDevice(device, reset_token).map_err(hr)?;
                 transform
-                    .ProcessMessage(
-                        MFT_MESSAGE_SET_D3D_MANAGER,
-                        manager.as_raw() as usize,
-                    )
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
                     .map_err(hr)?;
 
                 // 5. Output type first - that is the MFT contract.
@@ -1387,10 +1439,7 @@ mod win {
                     .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps * 1000)
                     .map_err(hr)?;
                 out_type
-                    .SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    )
+                    .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                     .map_err(hr)?;
                 set_attr_size(&out_type, &MF_MT_FRAME_SIZE, width, height)?;
                 set_attr_ratio(&out_type, &MF_MT_FRAME_RATE, fps, 1)?;
@@ -1413,10 +1462,7 @@ mod win {
                     .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
                     .map_err(hr)?;
                 in_type
-                    .SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    )
+                    .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                     .map_err(hr)?;
                 set_attr_size(&in_type, &MF_MT_FRAME_SIZE, width, height)?;
                 set_attr_ratio(&in_type, &MF_MT_FRAME_RATE, fps, 1)?;
@@ -1456,8 +1502,11 @@ mod win {
                 if let Ok(size) = negotiated.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
                     if size > 0 {
                         sequence_header.resize(size as usize, 0u8);
-                        let _ = negotiated
-                            .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut sequence_header, None);
+                        let _ = negotiated.GetBlob(
+                            &MF_MT_MPEG_SEQUENCE_HEADER,
+                            &mut sequence_header,
+                            None,
+                        );
                     }
                 }
 
@@ -1520,13 +1569,8 @@ mod win {
                     self.pending_input -= 1;
                 }
 
-                let buffer = MFCreateDXGISurfaceBuffer(
-                    &ID3D11Texture2D::IID,
-                    texture,
-                    0,
-                    false,
-                )
-                .map_err(hr)?;
+                let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+                    .map_err(hr)?;
 
                 // 2D buffers report their length lazily; the MFT needs it set.
                 if let Ok(b2d) = buffer.cast::<IMF2DBuffer>() {
@@ -1599,7 +1643,8 @@ mod win {
                     let dur = sample
                         .GetSampleDuration()
                         .unwrap_or(HNS_PER_SECOND / self.fps.max(1) as i64);
-                    let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1;
+                    let keyframe =
+                        sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1;
 
                     let buffer = sample.ConvertToContiguousBuffer().map_err(hr)?;
                     let mut ptr: *mut u8 = std::ptr::null_mut();
@@ -1661,9 +1706,7 @@ mod win {
             self.pending_input = 0;
             self.pending_output = 0;
             unsafe {
-                let _ = self
-                    .transform
-                    .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             }
         }
 
@@ -1712,9 +1755,7 @@ mod win {
         w: u32,
         h: u32,
     ) -> RResult<()> {
-        unsafe {
-            t.SetUINT64(key, ((w as u64) << 32) | h as u64).map_err(hr)
-        }
+        unsafe { t.SetUINT64(key, ((w as u64) << 32) | h as u64).map_err(hr) }
     }
 
     pub(super) fn set_attr_ratio(
@@ -1800,7 +1841,9 @@ mod win {
             }
             let vstream = writer.AddStream(&vtype).map_err(hr)?;
             // Identical in/out type ⇒ the sink writer inserts no transform.
-            writer.SetInputMediaType(vstream, &vtype, None).map_err(hr)?;
+            writer
+                .SetInputMediaType(vstream, &vtype, None)
+                .map_err(hr)?;
 
             // ---- audio streams (AAC pass-through), one per track ----
             let mut indices: Vec<u8> = audio
@@ -1818,7 +1861,9 @@ mod win {
                 atype
                     .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
                     .map_err(hr)?;
-                atype.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).map_err(hr)?;
+                atype
+                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
+                    .map_err(hr)?;
                 atype
                     .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
                     .map_err(hr)?;
@@ -1829,9 +1874,7 @@ mod win {
                 atype
                     .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)
                     .map_err(hr)?;
-                atype
-                    .SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)
-                    .map_err(hr)?;
+                atype.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).map_err(hr)?;
                 atype
                     .SetUINT32(
                         &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
@@ -1847,7 +1890,12 @@ mod win {
 
             let base_pts = video.first().map(|p| p.pts_hns).unwrap_or(0);
             for pkt in video {
-                let sample = make_sample(&pkt.data, pkt.pts_hns - base_pts, pkt.duration_hns, pkt.keyframe)?;
+                let sample = make_sample(
+                    &pkt.data,
+                    pkt.pts_hns - base_pts,
+                    pkt.duration_hns,
+                    pkt.keyframe,
+                )?;
                 writer.WriteSample(vstream, &sample).map_err(hr)?;
             }
             for &(idx, s) in &astreams {
@@ -1864,12 +1912,7 @@ mod win {
         }
     }
 
-    unsafe fn make_sample(
-        data: &[u8],
-        pts: i64,
-        dur: i64,
-        keyframe: bool,
-    ) -> RResult<IMFSample> {
+    unsafe fn make_sample(data: &[u8], pts: i64, dur: i64, keyframe: bool) -> RResult<IMFSample> {
         let buffer = MFCreateMemoryBuffer(data.len() as u32).map_err(hr)?;
         let mut ptr: *mut u8 = std::ptr::null_mut();
         buffer.Lock(&mut ptr, None, None).map_err(hr)?;
@@ -1909,11 +1952,8 @@ mod win {
         unsafe {
             let mut task_index = 0u32;
             let class: Vec<u16> = "Capture\0".encode_utf16().collect();
-            let h: HANDLE = AvSetMmThreadCharacteristicsW(
-                PCWSTR(class.as_ptr()),
-                &mut task_index,
-            )
-            .unwrap_or_default();
+            let h: HANDLE = AvSetMmThreadCharacteristicsW(PCWSTR(class.as_ptr()), &mut task_index)
+                .unwrap_or_default();
             let _ = h; // released implicitly at process exit
         }
     }
@@ -1940,11 +1980,10 @@ mod win {
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
             // ---------------- build (or rebuild) the graphics stack -------
-            let mut gfx = match GraphicsStack::create(cfg.monitor_index) {
+            let gfx = match GraphicsStack::create(cfg.monitor_index) {
                 Ok(g) => g,
                 Err(e) => {
-                    shared.set_state(EngineState::Recovering);
-                    shared.fail(format!("{e}"));
+                    shared.recover(format!("capture device: {e}"));
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(2_000);
                     continue 'outer;
@@ -1975,7 +2014,7 @@ mod win {
             ) {
                 Ok(c) => c,
                 Err(e) => {
-                    shared.fail(format!("video processor: {e}"));
+                    shared.recover(format!("video processor: {e}"));
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(2_000);
                     continue 'outer;
@@ -1994,7 +2033,7 @@ mod win {
             ) {
                 Ok(e) => e,
                 Err(e) => {
-                    shared.fail(format!("encoder: {e}"));
+                    shared.recover(format!("encoder: {e}"));
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(2_000);
                     continue 'outer;
@@ -2006,6 +2045,15 @@ mod win {
             *fmt.lock() = Some(encoder.header.clone());
             *shared.last_error.write() = None;
             shared.set_state(EngineState::Buffering);
+            log::info!(
+                "[clipify::recorder] capture ready: {}x{} -> {}x{}, {} fps, {}",
+                gfx.src_width,
+                gfx.src_height,
+                dst_w,
+                dst_h,
+                cfg.target_fps,
+                gfx.adapter_name
+            );
             backoff_ms = 40;
 
             let generation = shared.generation.load(Ordering::Acquire);
@@ -2020,6 +2068,8 @@ mod win {
             let mut have_frame = false;
             let mut fps_window = Instant::now();
             let mut fps_frames = 0u32;
+            let mut consecutive_acquire_errors = 0u32;
+            let mut consecutive_pipeline_errors = 0u32;
 
             // ---------------------------- steady-state capture ------------
             loop {
@@ -2028,16 +2078,7 @@ mod win {
                 }
 
                 if shared.force_device_reset.swap(false, Ordering::AcqRel) {
-                    log::warn!("[clipflow] simulated device reset requested via IPC");
-                    shared.device_resets.fetch_add(1, Ordering::Relaxed);
-                    shared.generation.fetch_add(1, Ordering::AcqRel);
-                    shared.set_state(EngineState::Recovering);
-                    encoder.flush();
-                    drop(encoder);
-                    drop(converter);
-                    if gfx.reacquire_duplication(cfg.monitor_index).is_err() {
-                        std::thread::sleep(Duration::from_millis(backoff_ms));
-                    }
+                    shared.begin_rebuild("simulated device reset requested via IPC");
                     continue 'outer;
                 }
 
@@ -2071,8 +2112,11 @@ mod win {
                 };
 
                 let mut texture: Option<ID3D11Texture2D> = None;
+                let mut frame_acquired = false;
                 match acquire {
                     Ok(()) => {
+                        frame_acquired = true;
+                        consecutive_acquire_errors = 0;
                         if let Some(res) = resource.as_ref() {
                             match res.cast::<ID3D11Texture2D>() {
                                 Ok(t) => texture = Some(t),
@@ -2083,30 +2127,39 @@ mod win {
                         }
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                        consecutive_acquire_errors = 0;
                         // Nothing changed on screen. The duplication surface
                         // is only valid between Acquire/ReleaseFrame, so we
                         // re-encode the last *converted* NV12 frame instead
                         // to keep the timeline constant-frame-rate.
                     }
                     Err(e) if is_device_lost(&e) => {
-                        log::warn!("[clipflow] device lost during acquire: {e}");
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
-                        shared.device_resets.fetch_add(1, Ordering::Relaxed);
-                        shared.generation.fetch_add(1, Ordering::AcqRel);
-                        shared.set_state(EngineState::Recovering);
-                        encoder.flush();
-                        drop(encoder);
-                        drop(converter);
-                        if gfx.reacquire_duplication(cfg.monitor_index).is_err() {
-                            std::thread::sleep(Duration::from_millis(backoff_ms));
-                        }
+                        shared
+                            .begin_rebuild(format!("display capture lost during mode switch: {e}"));
                         continue 'outer;
                     }
                     Err(e) => {
-                        log::warn!("[clipflow] acquire error: {e}");
+                        consecutive_acquire_errors += 1;
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                        if consecutive_acquire_errors >= 10 {
+                            shared.begin_rebuild(format!("display capture repeatedly failed: {e}"));
+                            continue 'outer;
+                        }
+                        log::warn!("[clipify::recorder] acquire error: {e}");
                         continue;
+                    }
+                }
+
+                if let Some(t) = texture.as_ref() {
+                    let mut desc = D3D11_TEXTURE2D_DESC::default();
+                    unsafe { t.GetDesc(&mut desc) };
+                    if desc.Width != gfx.src_width || desc.Height != gfx.src_height {
+                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                        shared.begin_rebuild(format!(
+                            "display size changed from {}x{} to {}x{}",
+                            gfx.src_width, gfx.src_height, desc.Width, desc.Height
+                        ));
+                        continue 'outer;
                     }
                 }
 
@@ -2118,8 +2171,25 @@ mod win {
                     if shared.privacy_gate.load(Ordering::Acquire) {
                         was_gated = true;
                     } else if let Some(Err(e)) = texture.as_ref().map(|t| converter.convert(t)) {
-                        log::warn!("[clipify] color convert failed: {e}");
+                        if matches!(e, RecorderError::DeviceLost(_)) {
+                            if frame_acquired {
+                                let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                            }
+                            shared.begin_rebuild(format!(
+                                "video processor lost during display switch: {e}"
+                            ));
+                            continue 'outer;
+                        }
+                        log::warn!("[clipify::recorder] color convert failed: {e}");
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        consecutive_pipeline_errors += 1;
+                        if consecutive_pipeline_errors >= 10 {
+                            if frame_acquired {
+                                let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                            }
+                            shared.begin_rebuild(format!("video processor repeatedly failed: {e}"));
+                            continue 'outer;
+                        }
                     } else {
                         have_frame = true;
                         if was_gated {
@@ -2130,14 +2200,33 @@ mod win {
                         let submit_ns = submit_start.elapsed().as_nanos() as u64;
                         let encode_start = Instant::now();
 
-                        if let Err(e) =
+                        let submit_succeeded = if let Err(e) =
                             encoder.submit(&converter.nv12, pts, frame_hns, force_key)
                         {
-                            log::warn!("[clipflow] encoder submit failed: {e}");
+                            if matches!(e, RecorderError::DeviceLost(_)) {
+                                if frame_acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                shared.begin_rebuild(format!(
+                                    "encoder lost during display switch: {e}"
+                                ));
+                                continue 'outer;
+                            }
+                            log::warn!("[clipify::recorder] encoder submit failed: {e}");
                             shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                            consecutive_pipeline_errors += 1;
+                            if consecutive_pipeline_errors >= 10 {
+                                if frame_acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                shared.begin_rebuild(format!("encoder repeatedly failed: {e}"));
+                                continue 'outer;
+                            }
+                            false
                         } else {
                             force_key = false;
-                        }
+                            true
+                        };
 
                         let ring = Arc::clone(&shared.ring);
                         let drain = encoder.drain(|payload, pts, dur, key| {
@@ -2153,22 +2242,51 @@ mod win {
                         });
 
                         if let Err(e) = drain {
-                            log::warn!("[clipflow] encoder drain failed: {e}");
+                            if matches!(e, RecorderError::DeviceLost(_)) {
+                                if frame_acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                shared.begin_rebuild(format!(
+                                    "encoder drain lost during display switch: {e}"
+                                ));
+                                continue 'outer;
+                            }
+                            log::warn!("[clipify::recorder] encoder drain failed: {e}");
+                            consecutive_pipeline_errors += 1;
+                            if consecutive_pipeline_errors >= 10 {
+                                if frame_acquired {
+                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                }
+                                shared
+                                    .begin_rebuild(format!("encoder drain repeatedly failed: {e}"));
+                                continue 'outer;
+                            }
+                        } else if submit_succeeded {
+                            consecutive_pipeline_errors = 0;
                         }
 
                         shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
                         shared
                             .encode_ns_total
                             .fetch_add(encode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        shared.submit_ns_total.fetch_add(submit_ns, Ordering::Relaxed);
+                        shared
+                            .submit_ns_total
+                            .fetch_add(submit_ns, Ordering::Relaxed);
                         fps_frames += 1;
                     }
                 }
 
-                // Always release, even on the timeout path - DXGI reference
-                // counts the frame and will refuse the next acquire otherwise.
-                unsafe {
-                    let _ = gfx.duplication.ReleaseFrame();
+                // Release only after a successful AcquireNextFrame.
+                if frame_acquired {
+                    if let Err(e) = unsafe { gfx.duplication.ReleaseFrame() } {
+                        if is_device_lost(&e) {
+                            shared.begin_rebuild(format!(
+                                "display capture lost while releasing frame: {e}"
+                            ));
+                            continue 'outer;
+                        }
+                        log::warn!("[clipify::recorder] release frame failed: {e}");
+                    }
                 }
 
                 if fps_window.elapsed() >= Duration::from_millis(500) {
@@ -2220,7 +2338,18 @@ mod sim {
             bytes.extend_from_slice(&p.data);
         }
         std::fs::write(path, bytes)?;
-        Ok(_audio.iter().filter_map(|p| match p.track { TrackKind::Audio(i) => Some(i), _ => None }).fold(Vec::new(), |mut v, i| { if !v.contains(&i) { v.push(i) } v }))
+        Ok(_audio
+            .iter()
+            .filter_map(|p| match p.track {
+                TrackKind::Audio(i) => Some(i),
+                _ => None,
+            })
+            .fold(Vec::new(), |mut v, i| {
+                if !v.contains(&i) {
+                    v.push(i)
+                }
+                v
+            }))
     }
 
     pub(super) fn capture_loop(
@@ -2253,7 +2382,8 @@ mod sim {
         shared.set_state(EngineState::Buffering);
 
         let frame_hns = HNS_PER_SECOND / cfg.target_fps.max(1) as i64;
-        let bytes_per_frame = (cfg.bitrate_kbps as usize * 1000 / 8) / cfg.target_fps.max(1) as usize;
+        let bytes_per_frame =
+            (cfg.bitrate_kbps as usize * 1000 / 8) / cfg.target_fps.max(1) as usize;
         let interval = Duration::from_secs_f64(1.0 / cfg.target_fps.max(1) as f64);
         let mut pts = 0i64;
         let mut n = 0u64;
@@ -2275,7 +2405,11 @@ mod sim {
                 n = 0;
             }
             let key = n % cfg.target_fps.max(1) as u64 == 0;
-            let size = if key { bytes_per_frame * 6 } else { bytes_per_frame };
+            let size = if key {
+                bytes_per_frame * 6
+            } else {
+                bytes_per_frame
+            };
             let pkt = EncodedPacket {
                 track: TrackKind::Video,
                 data: Arc::from(vec![(n % 251) as u8; size.max(64)].into_boxed_slice()),
@@ -2286,7 +2420,9 @@ mod sim {
             };
             shared.ring.lock().push(pkt);
             shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
-            shared.encode_ns_total.fetch_add(1_400_000, Ordering::Relaxed);
+            shared
+                .encode_ns_total
+                .fetch_add(1_400_000, Ordering::Relaxed);
             shared.submit_ns_total.fetch_add(300_000, Ordering::Relaxed);
             pts += frame_hns;
             n += 1;
@@ -2305,10 +2441,10 @@ mod sim {
 // Platform dispatch
 // ---------------------------------------------------------------------------
 
-#[cfg(all(windows, not(feature = "headless-sim")))]
-use win as platform;
 #[cfg(any(not(windows), feature = "headless-sim"))]
 use sim as platform;
+#[cfg(all(windows, not(feature = "headless-sim")))]
+use win as platform;
 
 fn capture_thread_main(
     shared: Arc<SharedState>,

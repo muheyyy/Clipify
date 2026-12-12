@@ -8,6 +8,7 @@ pub mod commands;
 pub mod dragout;
 pub mod foreground;
 pub mod hotkeys;
+pub mod logging;
 pub mod media;
 pub mod power;
 pub mod screenshot;
@@ -33,19 +34,31 @@ static LAST_HUD_SAVE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::
 #[cfg(windows)]
 static INSTANCE_EVENT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+static UNCLEAN_PREVIOUS_EXIT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(windows)]
 fn first_instance() -> bool {
     use std::sync::atomic::Ordering;
     use windows::core::w;
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+    };
 
     unsafe {
-        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\Clipify.SingleInstance.6efaa530")) else { return true };
+        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\Clipify.SingleInstance.6efaa530"))
+        else {
+            return true;
+        };
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(mutex);
             for _ in 0..20 {
-                if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\Clipify.ShowMain.6efaa530")) {
+                if let Ok(event) = OpenEventW(
+                    EVENT_MODIFY_STATE,
+                    false,
+                    w!("Local\\Clipify.ShowMain.6efaa530"),
+                ) {
                     let _ = SetEvent(event);
                     let _ = CloseHandle(event);
                     break;
@@ -54,7 +67,8 @@ fn first_instance() -> bool {
             }
             return false;
         }
-        if let Ok(event) = CreateEventW(None, false, false, w!("Local\\Clipify.ShowMain.6efaa530")) {
+        if let Ok(event) = CreateEventW(None, false, false, w!("Local\\Clipify.ShowMain.6efaa530"))
+        {
             INSTANCE_EVENT.store(event.0 as isize, Ordering::SeqCst);
         }
         // The mutex must remain open for the lifetime of the process.
@@ -65,14 +79,20 @@ fn first_instance() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(windows)]
-    if !first_instance() { return; }
+    if let Err(e) = logging::init() {
+        eprintln!("Clipify could not open its log file: {e}");
+    }
 
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,clipify=debug"),
-    )
-    .format_timestamp_millis()
-    .init();
+    #[cfg(windows)]
+    if !first_instance() {
+        log::info!("Second Clipify launch forwarded to the running window");
+        return;
+    }
+
+    UNCLEAN_PREVIOUS_EXIT.store(
+        logging::mark_running(),
+        std::sync::atomic::Ordering::Release,
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -111,7 +131,9 @@ pub fn run() {
                     std::thread::spawn(move || {
                         use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
                         use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
-                        while unsafe { WaitForSingleObject(HANDLE(event as *mut _), INFINITE) } == WAIT_OBJECT_0 {
+                        while unsafe { WaitForSingleObject(HANDLE(event as *mut _), INFINITE) }
+                            == WAIT_OBJECT_0
+                        {
                             let h2 = h.clone();
                             let _ = h.run_on_main_thread(move || {
                                 if let Some(w) = h2.get_webview_window("main") {
@@ -145,7 +167,8 @@ pub fn run() {
             // The main window is created hidden; show it unless Windows
             // launched us at sign-in and the user wants to stay in the tray.
             let by_autostart = std::env::args().any(|a| a == AUTOSTART_ARG);
-            if !(by_autostart && settings_snapshot.start_minimized) {
+            let safe_start = UNCLEAN_PREVIOUS_EXIT.load(std::sync::atomic::Ordering::Acquire);
+            if safe_start || !(by_autostart && settings_snapshot.start_minimized) {
                 if let Some(w) = handle.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
@@ -178,7 +201,12 @@ pub fn run() {
             }
 
             // Clips in a custom folder must be playable in the editor.
-            let dir = handle.state::<AppState>().settings.read().output_dir.clone();
+            let dir = handle
+                .state::<AppState>()
+                .settings
+                .read()
+                .output_dir
+                .clone();
             commands::allow_media_dir(&handle, std::path::Path::new(&dir));
 
             // The app used to be called ClipFlow: drop its stale Run entry.
@@ -186,18 +214,20 @@ pub fn run() {
             {
                 use std::os::windows::process::CommandExt;
                 let _ = std::process::Command::new("reg")
-                    .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "ClipFlow", "/f"])
+                    .args([
+                        "delete",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "ClipFlow",
+                        "/f",
+                    ])
                     .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                     .output();
             }
 
             // Pinned window: honour the saved always-on-top preference.
             if let Some(w) = handle.get_webview_window("main") {
-                let on_top = handle
-                    .state::<AppState>()
-                    .settings
-                    .read()
-                    .always_on_top;
+                let on_top = handle.state::<AppState>().settings.read().always_on_top;
                 if on_top {
                     let _ = w.set_always_on_top(true);
                 }
@@ -206,7 +236,12 @@ pub fn run() {
             // Privacy mode starts gated when the deck or desktop is focused
             // (positively known), so the ring never accumulates desktop footage
             // before the UI's first 2 s foreground poll has a chance to run.
-            if handle.state::<AppState>().settings.read().privacy_pause_when_unfocused {
+            if handle
+                .state::<AppState>()
+                .settings
+                .read()
+                .privacy_pause_when_unfocused
+            {
                 handle
                     .state::<AppState>()
                     .engine
@@ -215,7 +250,7 @@ pub fn run() {
 
             // Arm the buffer immediately so the very first Alt+C already has
             // history behind it.
-            if autostart {
+            if autostart && !safe_start {
                 let h = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = h.state::<AppState>();
@@ -230,10 +265,7 @@ pub fn run() {
                             let _ = h.emit(commands::EVT_ERROR, e.to_string());
                         }
                         Err(e) => {
-                            let _ = h.emit(
-                                commands::EVT_ERROR,
-                                format!("autostart failed: {e}"),
-                            );
+                            let _ = h.emit(commands::EVT_ERROR, format!("autostart failed: {e}"));
                         }
                     }
                 });
@@ -279,7 +311,9 @@ pub fn run() {
                     let due = LAST_HUD_SAVE
                         .lock()
                         .map(|last| {
-                            last.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500))
+                            last.map_or(true, |t| {
+                                now.duration_since(t) >= Duration::from_millis(500)
+                            })
                         })
                         .unwrap_or(false);
                     if due {
@@ -329,6 +363,8 @@ pub fn run() {
             commands::copy_clip_to_clipboard,
             commands::reveal_clip_in_folder,
             commands::open_output_folder,
+            commands::open_log_folder,
+            commands::report_frontend_error,
             commands::open_clip_external,
             commands::read_clip_as_data_url,
             commands::get_settings,
@@ -373,6 +409,7 @@ pub fn run() {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.engine.stop();
                 }
+                logging::mark_clean_exit();
             }
         });
 }
@@ -407,7 +444,13 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let save = MenuItem::with_id(app, "save", "Clip speichern", true, None::<&str>)?;
     let last30 = MenuItem::with_id(app, "save30", "Letzte 30 s speichern", true, None::<&str>)?;
     let shot = MenuItem::with_id(app, "shot", "Screenshot", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Aufnahme starten / stoppen", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(
+        app,
+        "toggle",
+        "Aufnahme starten / stoppen",
+        true,
+        None::<&str>,
+    )?;
     let mic = MenuItem::with_id(app, "mic", "Mikrofon stumm / aktiv", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Clipify öffnen", true, None::<&str>)?;
     let folder = MenuItem::with_id(app, "folder", "Clip-Ordner öffnen", true, None::<&str>)?;
@@ -446,7 +489,10 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     })
                     .await
                     {
-                        state.clip_meta.lock().set_tracks(&w.path, w.audio_tracks.clone());
+                        state
+                            .clip_meta
+                            .lock()
+                            .set_tracks(&w.path, w.audio_tracks.clone());
                         let _ = h.emit(commands::EVT_CLIPS_CHANGED, ());
                     }
                 });
@@ -472,25 +518,23 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "quit" => shutdown(app),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            match event {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    ..
-                }
-                | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    let app = tray.app_handle();
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
-                }
-                _ => {}
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
             }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                let app = tray.app_handle();
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon().cloned() {

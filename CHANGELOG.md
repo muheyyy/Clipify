@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.2
+
+- Save local crash and capture logs in `%LOCALAPPDATA%\\Clipify\\logs`, with an Open logs button in Settings.
+- After an unclean exit, open the window with automatic recording paused so startup crash loops can be diagnosed.
+- Rebuild the display capture pipeline after fullscreen or resolution changes instead of stopping the recorder on a temporary device error.
+- Check GitHub releases at startup and daily, with an in-app notice when a newer version is available.
+
 ## 2.4.1
 
 - Redesigned the clip library and Settings screens.

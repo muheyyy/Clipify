@@ -203,6 +203,7 @@ const mock = (() => {
     get_settings: () => settings,
     update_settings: (a) => (settings = { ...settings, ...(a.patch as object) }),
     get_engine_stats: stats,
+    open_log_folder: () => null,
     get_monitors: (): MonitorInfo[] => [
       { index: 0, name: "\\\\.\\DISPLAY1", width: 2560, height: 1440, refresh_hz: 165, primary: true, adapter: "Mock GPU" },
       { index: 1, name: "\\\\.\\DISPLAY2", width: 1920, height: 1080, refresh_hz: 60, primary: false, adapter: "Mock GPU" },
@@ -311,6 +312,8 @@ export const api = {
     invoke<void>("set_clip_trim", { path, startTime, endTime }),
   reveal: (path: string) => invoke<void>("reveal_clip_in_folder", { path }),
   openFolder: () => invoke<void>("open_output_folder"),
+  openLogFolder: () => invoke<void>("open_log_folder"),
+  openReleasesPage: () => invoke<void>("open_releases_page"),
   copyClip: (path: string) => invoke<void>("copy_clip_to_clipboard", { path }),
   setHud: (visible: boolean) => invoke<void>("set_hud_visible", { visible }),
   quit: () => invoke<void>("quit_app"),

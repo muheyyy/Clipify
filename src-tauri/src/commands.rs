@@ -206,7 +206,9 @@ pub fn resolve_game_folder(state: &AppState, game_override: Option<&str>) -> Opt
 /// the main thread (no blocking `GetWindowTextW`).
 pub fn privacy_should_gate() -> bool {
     match crate::foreground::foreground_exe() {
-        Some(e) => e.starts_with("clipify") || e.starts_with("clipflow") || e.starts_with("explorer"),
+        Some(e) => {
+            e.starts_with("clipify") || e.starts_with("clipflow") || e.starts_with("explorer")
+        }
         None => false,
     }
 }
@@ -276,7 +278,11 @@ pub async fn save_instant_replay(
     };
 
     let clip = ClipMetadata {
-        id: format!("{}-{}", result.file_name, chrono::Utc::now().timestamp_millis()),
+        id: format!(
+            "{}-{}",
+            result.file_name,
+            chrono::Utc::now().timestamp_millis()
+        ),
         path: result.path.clone(),
         file_name: result.file_name.clone(),
         title: result.file_name.trim_end_matches(".mp4").replace('_', " "),
@@ -401,15 +407,9 @@ pub async fn export_clip_gif(
         let width = width.unwrap_or(480).clamp(160, 1920);
         let fps = fps.unwrap_or(15).clamp(5, 30);
         let dest = crate::media::gif::suggested_gif_path(&source);
-        let stats = crate::media::gif::export_gif(
-            &source,
-            &dest,
-            start_seconds,
-            end_seconds,
-            width,
-            fps,
-        )
-        .map_err(|e| e.to_string())?;
+        let stats =
+            crate::media::gif::export_gif(&source, &dest, start_seconds, end_seconds, width, fps)
+                .map_err(|e| e.to_string())?;
         let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         Ok(GifExportResult {
             path: dest.to_string_lossy().to_string(),
@@ -452,16 +452,14 @@ pub async fn split_clip(source_path: String, at_seconds: f32) -> Result<SplitRes
         }
         // Use the probed duration so both halves stay inside the media even if
         // the gallery's cached duration is stale.
-        let duration = library::probe(&source).map_err(|e| e.to_string())?.duration_seconds;
+        let duration = library::probe(&source)
+            .map_err(|e| e.to_string())?
+            .duration_seconds;
         let at = split_at_seconds(duration, at_seconds)?;
 
-        let part_a = library::trim_stream_copy(
-            &source,
-            &library::suggested_trim_path(&source),
-            0.0,
-            at,
-        )
-        .map_err(|e| e.to_string())?;
+        let part_a =
+            library::trim_stream_copy(&source, &library::suggested_trim_path(&source), 0.0, at)
+                .map_err(|e| e.to_string())?;
 
         // Beat for the first MF session to fully tear down (rapid
         // MFStartup/MFShutdown churn is a known source of flaky failures).
@@ -651,6 +649,22 @@ pub fn open_output_folder(app: AppHandle, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
+pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = crate::logging::log_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn report_frontend_error(message: String) {
+    let message: String = message.chars().take(4_000).collect();
+    log::error!("[clipify::frontend] {message}");
+}
+
+#[tauri::command]
 pub fn open_clip_external(app: AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
@@ -658,16 +672,12 @@ pub fn open_clip_external(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Manual "check for updates" — just opens the GitHub Releases page. No
-/// background updater, no telemetry: ClipFlow stays true to its privacy model.
+/// Open the Clipify releases page for manual download and installation.
 #[tauri::command]
 pub fn open_releases_page(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
-        .open_url(
-            "https://github.com/jaimitus/ClipFlow/releases",
-            None::<&str>,
-        )
+        .open_url("https://github.com/muheyyy/Clipify/releases", None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -814,10 +824,18 @@ pub fn update_settings(
     // Conflicts are rejected up front so one combo never drives two actions.
     {
         let mut next = s.clone();
-        if let Some(v) = &patch.hotkey_save { next.hotkey_save = v.trim().to_string(); }
-        if let Some(v) = &patch.hotkey_toggle { next.hotkey_toggle = v.trim().to_string(); }
-        if let Some(v) = &patch.hotkey_screenshot { next.hotkey_screenshot = v.trim().to_string(); }
-        if let Some(v) = &patch.hotkey_toggle_mic { next.hotkey_toggle_mic = v.trim().to_string(); }
+        if let Some(v) = &patch.hotkey_save {
+            next.hotkey_save = v.trim().to_string();
+        }
+        if let Some(v) = &patch.hotkey_toggle {
+            next.hotkey_toggle = v.trim().to_string();
+        }
+        if let Some(v) = &patch.hotkey_screenshot {
+            next.hotkey_screenshot = v.trim().to_string();
+        }
+        if let Some(v) = &patch.hotkey_toggle_mic {
+            next.hotkey_toggle_mic = v.trim().to_string();
+        }
         let binds = next.hotkey_bindings();
         for (i, (a, ka)) in binds.iter().enumerate() {
             if ka.is_empty() {
@@ -1034,10 +1052,7 @@ fn set_window_excluded_from_capture(
     } else {
         WDA_NONE
     };
-    unsafe {
-        SetWindowDisplayAffinity(WinHwnd(hwnd.0 as *mut _), flag)
-            .map_err(|e| e.to_string())
-    }
+    unsafe { SetWindowDisplayAffinity(WinHwnd(hwnd.0 as *mut _), flag).map_err(|e| e.to_string()) }
 }
 
 #[cfg(not(windows))]
@@ -1266,10 +1281,7 @@ pub fn save_profile(
 
 /// Removes a profile and any mappings that pointed at it.
 #[tauri::command]
-pub fn delete_profile(
-    state: State<'_, AppState>,
-    profile_id: String,
-) -> Result<Settings, String> {
+pub fn delete_profile(state: State<'_, AppState>, profile_id: String) -> Result<Settings, String> {
     let mut s = state.settings.write();
     let before = s.profiles.len();
     s.profiles.retain(|p| p.id != profile_id);
@@ -1315,10 +1327,7 @@ pub fn set_profile_map(
 /// engine, fps/bitrate/codec are persisted and take effect on the next engine
 /// start (same contract as the APPLY & RESTART ENGINE button).
 #[tauri::command]
-pub fn apply_profile(
-    state: State<'_, AppState>,
-    profile_id: String,
-) -> Result<Settings, String> {
+pub fn apply_profile(state: State<'_, AppState>, profile_id: String) -> Result<Settings, String> {
     let mut s = state.settings.write();
     let profile = s
         .profile_by_id(&profile_id)
@@ -1433,7 +1442,9 @@ mod clipboard {
         use windows::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
         };
-        use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        };
         use windows::Win32::System::Ole::CF_HDROP;
         use windows::Win32::UI::Shell::DROPFILES;
 
@@ -1489,10 +1500,7 @@ mod clipboard {
                 return Err(format!("clip not found: {}", p.display()));
             }
         }
-        let names: Vec<String> = paths
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
         log::info!("[clipflow] (stub) copied {} to clipboard", names.join(", "));
         Ok(())
     }
@@ -1588,29 +1596,47 @@ pub struct ClipTrack {
 /// Audio tracks of a clip with their names (from the clip's metadata, or
 /// generic names for clips recorded before tracks existed).
 #[tauri::command]
-pub async fn get_clip_tracks(state: State<'_, AppState>, path: String) -> Result<Vec<ClipTrack>, String> {
+pub async fn get_clip_tracks(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<ClipTrack>, String> {
     let names = state.clip_meta.lock().get(&path).tracks;
     let configured = state.settings.read().audio_tracks.clone();
     let p = PathBuf::from(&path);
-    let count = tauri::async_runtime::spawn_blocking(move || crate::media::mixdown::track_count(&p))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    let count =
+        tauri::async_runtime::spawn_blocking(move || crate::media::mixdown::track_count(&p))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
     Ok((0..count)
         .map(|i| {
             let name = names.get(i).cloned().unwrap_or_else(|| {
-                if count == 1 { "Audio".into() } else { format!("Spur {}", i + 1) }
+                if count == 1 {
+                    "Audio".into()
+                } else {
+                    format!("Spur {}", i + 1)
+                }
             });
-            let icon = configured.iter().find(|t| t.name == name)
-                .map(|t| t.icon.clone()).filter(|s| !s.is_empty());
-            ClipTrack { index: i, name, icon }
+            let icon = configured
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.icon.clone())
+                .filter(|s| !s.is_empty());
+            ClipTrack {
+                index: i,
+                name,
+                icon,
+            }
         })
         .collect())
 }
 
 /// One track as WAV bytes (raw binary IPC, no JSON/base64 overhead).
 #[tauri::command]
-pub async fn get_clip_track_audio(path: String, index: usize) -> Result<tauri::ipc::Response, String> {
+pub async fn get_clip_track_audio(
+    path: String,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         crate::media::mixdown::decode_track(std::path::Path::new(&path), index)
     })
@@ -1626,15 +1652,23 @@ fn export_cache_dir() -> PathBuf {
 
 /// Old share files remain available for asynchronous uploads, then expire.
 pub(crate) fn cleanup_export_cache() {
-    let Ok(entries) = std::fs::read_dir(export_cache_dir()) else { return };
+    let Ok(entries) = std::fs::read_dir(export_cache_dir()) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("mp4") { continue; }
-        let old = entry.metadata().ok()
+        if path.extension().and_then(|s| s.to_str()) != Some("mp4") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age.as_secs() > 24 * 60 * 60);
-        if old { let _ = std::fs::remove_file(path); }
+        if old {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -1646,15 +1680,30 @@ fn suggested_edit_path(source: &Path, requested_name: Option<&str>, dir: &Path) 
         .replace("Clipify_", "Clip ")
         .replace("ClipFlow_", "Clip ")
         .replace('_', " ");
-    let raw = requested_name.filter(|s| !s.trim().is_empty()).unwrap_or(&default_name);
-    let stem: String = raw.trim_end_matches(".mp4").chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { ' ' } else { c })
-        .take(100).collect();
+    let raw = requested_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&default_name);
+    let stem: String = raw
+        .trim_end_matches(".mp4")
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .take(100)
+        .collect();
     let stem = stem.trim().trim_end_matches('.').trim();
     let stem = if stem.is_empty() { "Clip" } else { stem };
     let mut n = 1;
     loop {
-        let name = if n == 1 { format!("{stem}.mp4") } else { format!("{stem} ({n}).mp4") };
+        let name = if n == 1 {
+            format!("{stem}.mp4")
+        } else {
+            format!("{stem} ({n}).mp4")
+        };
         let c = dir.join(name);
         if !c.exists() {
             return c;
@@ -1676,8 +1725,13 @@ pub async fn export_clip(
     file_name: Option<String>,
 ) -> Result<TrimResult, String> {
     let source = PathBuf::from(&source_path);
-    if !source.is_file() { return Err("Originalclip nicht gefunden".into()); }
-    state.clip_meta.lock().set_trim(&source_path, start_time, end_time)?;
+    if !source.is_file() {
+        return Err("Originalclip nicht gefunden".into());
+    }
+    state
+        .clip_meta
+        .lock()
+        .set_trim(&source_path, start_time, end_time)?;
     cleanup_export_cache();
     let dir = export_cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1688,13 +1742,21 @@ pub async fn export_clip(
         // Discord & co. count megabytes as MiB.
         let target = target_mb.map(|mb| mb as u64 * 1024 * 1024);
         let last = std::sync::Mutex::new(std::time::Instant::now());
-        crate::media::mixdown::export_sized(&source, &d2, start_time, end_time, &gains, target, &|p| {
-            let mut l = last.lock().unwrap();
-            if p >= 1.0 || l.elapsed().as_millis() >= 120 {
-                *l = std::time::Instant::now();
-                let _ = app.emit(EVT_EXPORT_PROGRESS, p);
-            }
-        })
+        crate::media::mixdown::export_sized(
+            &source,
+            &d2,
+            start_time,
+            end_time,
+            &gains,
+            target,
+            &|p| {
+                let mut l = last.lock().unwrap();
+                if p >= 1.0 || l.elapsed().as_millis() >= 120 {
+                    *l = std::time::Instant::now();
+                    let _ = app.emit(EVT_EXPORT_PROGRESS, p);
+                }
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?

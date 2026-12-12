@@ -24,6 +24,7 @@ const deToEn: Record<string, string> = {
   "Alte Clips automatisch löschen": "Automatically delete old clips",
   "Nie": "Never", "Nach 7 Tagen": "After 7 days", "Nach 30 Tagen": "After 30 days", "Nach 90 Tagen": "After 90 days",
   "Mit Windows starten": "Start with Windows", "Minimiert starten": "Start minimized",
+  "Diagnoseprotokolle": "Diagnostic logs", "Lokale Aufnahme- und Absturzmeldungen; keine automatische Übertragung": "Local capture and crash messages; never uploaded automatically",
   "Beim Windows-Start nur im Infobereich (Tray)": "Start in the system tray at sign-in",
   "Schließen minimiert in den Tray": "Close to tray", "Die Aufnahme läuft im Hintergrund weiter": "Capture continues in the background",
   "Design": "Theme", "Akzentfarbe": "Accent color", "Eigene Farbe": "Custom color",

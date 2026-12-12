@@ -49,4 +49,4 @@ The MSI is produced under `src-tauri/target/release/bundle/msi/`. Clipify saves 
 
 Clipify is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The original copyright notice remains in [LICENSE](LICENSE). This repository is an independent continuation of that MIT-licensed project, not an official SteelSeries product.
 
-Automatic updates are not currently published from this repository. Install newer MSI releases manually when available.
+Clipify checks GitHub Releases at startup and once a day, and shows a notice when a newer version is available. You can also check from Settings. Download and install newer MSI releases manually; signed automatic installation is not published yet.
