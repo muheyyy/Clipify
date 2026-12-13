@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.5
+
+- Avoid a blocking Media Foundation shutdown during display recovery.
+- Retry a rejected encoder configuration at 720p, then 480p, to resume recording.
+
 ## 2.4.4
 
 - Reinitialize the Media Foundation encoder session when rebuilding capture after a display change.

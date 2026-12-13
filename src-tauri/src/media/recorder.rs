@@ -1967,22 +1967,20 @@ mod win {
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
     ) {
+        let _session = match MfSession::new() {
+            Ok(s) => s,
+            Err(e) => {
+                shared.fail(format!("Media Foundation unavailable: {e}"));
+                return;
+            }
+        };
+
         let clock = QpcClock::with_origin(shared.clock_origin.load(Ordering::Acquire));
         let mut backoff_ms = 40u64;
+        let mut encoder_failures = 0u32;
+        let mut fallback_level = 0u32;
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
-            // A display reset can leave Media Foundation's encoder session in
-            // a rejected D3D-input state. Tear down MF with the graphics stack
-            // on every rebuild, as a full process restart would do.
-            let _session = match MfSession::new() {
-                Ok(s) => s,
-                Err(e) => {
-                    shared.recover(format!("Media Foundation unavailable: {e}"));
-                    std::thread::sleep(Duration::from_millis(backoff_ms));
-                    backoff_ms = (backoff_ms * 2).min(2_000);
-                    continue 'outer;
-                }
-            };
             // ---------------- build (or rebuild) the graphics stack -------
             let gfx = match GraphicsStack::create(cfg.monitor_index) {
                 Ok(g) => g,
@@ -1995,7 +1993,13 @@ mod win {
             };
 
             // height-only => keep the monitor's aspect ratio; never upscale.
-            let (dst_w, dst_h) = match (cfg.width, cfg.height) {
+            let fallback_height = match fallback_level {
+                0 => cfg.height,
+                1 => 720,
+                _ => 480,
+            };
+            let fallback_width = if fallback_level == 0 { cfg.width } else { 0 };
+            let (dst_w, dst_h) = match (fallback_width, fallback_height) {
                 (0, 0) => (gfx.src_width, gfx.src_height),
                 (0, h) if h < gfx.src_height => (
                     ((gfx.src_width as u64 * h as u64) / gfx.src_height as u64) as u32,
@@ -2038,6 +2042,12 @@ mod win {
                 Ok(e) => e,
                 Err(e) => {
                     shared.recover(format!("encoder: {e}"));
+                    encoder_failures += 1;
+                    if encoder_failures >= 3 && fallback_level < 2 {
+                        fallback_level += 1;
+                        encoder_failures = 0;
+                        log::warn!("[clipify::recorder] encoder rejected the display mode; retrying at a lower resolution (level {fallback_level})");
+                    }
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(2_000);
                     continue 'outer;
@@ -2048,6 +2058,7 @@ mod win {
             *shared.dimensions.write() = encoder.dimensions();
             *fmt.lock() = Some(encoder.header.clone());
             *shared.last_error.write() = None;
+            encoder_failures = 0;
             shared.set_state(EngineState::Buffering);
             log::info!(
                 "[clipify::recorder] capture ready: {}x{} -> {}x{}, {} fps, {}",
