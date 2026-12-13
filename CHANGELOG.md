@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.8 (local test build)
+
+- Ask Windows Graphics Capture to hide its yellow recording border when permitted by Windows screenshot-border settings.
+
+## 2.4.7 (local test build)
+
+- Capture the selected monitor through Windows Graphics Capture when available.
+- Keep Desktop Duplication as a fallback if Windows Graphics Capture stops delivering frames.
+- Continue with Windows Graphics Capture if Desktop Duplication cannot start during a display mode change.
+
 ## 2.4.6
 
 - Wait three seconds between stopping and starting capture when changing quality.

@@ -932,6 +932,10 @@ impl Drop for CaptureEngine {
 mod win {
     use super::*;
     use windows::core::{Interface, PCWSTR, PWSTR};
+    use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+    use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+    use windows::Graphics::DirectX::DirectXPixelFormat;
+    use windows::Graphics::SizeInt32;
     use windows::Win32::Foundation::{HANDLE, HMODULE, TRUE};
     use windows::Win32::Graphics::Direct3D::{
         D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -946,6 +950,47 @@ mod win {
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
+    use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+    use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+
+    struct WgcCapture {
+        pool: Direct3D11CaptureFramePool,
+        _session: GraphicsCaptureSession,
+        width: u32,
+        height: u32,
+    }
+
+    impl WgcCapture {
+        fn create(device: &ID3D11Device, output: &IDXGIOutput) -> windows::core::Result<Self> {
+            unsafe {
+                let monitor = output.GetDesc()?.Monitor;
+                let interop: IGraphicsCaptureItemInterop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+                let item: GraphicsCaptureItem = interop.CreateForMonitor(monitor)?;
+                let size = item.Size()?;
+                let dxgi: IDXGIDevice = device.cast()?;
+                let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?;
+                let direct3d: IDirect3DDevice = inspectable.cast()?;
+                let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                    &direct3d,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    SizeInt32 { Width: size.Width, Height: size.Height },
+                )?;
+                let session = pool.CreateCaptureSession(&item)?;
+                let _ = session.SetIsCursorCaptureEnabled(true);
+                // Windows may keep the border if this desktop app has not been
+                // granted screenshot-border access in Privacy settings.
+                if let Err(e) = session.SetIsBorderRequired(false) {
+                    log::warn!("[clipify::recorder] Windows did not allow borderless capture: {e}");
+                }
+                session.StartCapture()?;
+                if session.IsBorderRequired().unwrap_or(true) {
+                    log::warn!("[clipify::recorder] Windows still requires the capture border; enable desktop apps under Privacy & security > Screenshot borders");
+                }
+                Ok(Self { pool, _session: session, width: size.Width as u32, height: size.Height as u32 })
+            }
+        }
+    }
 
     pub(super) fn hr(e: windows::core::Error) -> RecorderError {
         let message = format!("{} (0x{:08X})", e.message(), e.code().0 as u32);
@@ -1035,8 +1080,8 @@ mod win {
     pub(super) struct GraphicsStack {
         pub device: ID3D11Device,
         pub context: ID3D11DeviceContext,
-        pub duplication: IDXGIOutputDuplication,
-        pub desc: DXGI_OUTDUPL_DESC,
+        pub duplication: Option<IDXGIOutputDuplication>,
+        wgc: Option<WgcCapture>,
         pub adapter_name: String,
         pub vram_mb: u64,
         pub src_width: u32,
@@ -1115,18 +1160,31 @@ mod win {
             let mt: ID3D11Multithread = device.cast().map_err(hr)?;
             let _ = mt.SetMultithreadProtected(TRUE);
 
-            let output1: IDXGIOutput1 = output.cast().map_err(hr)?;
-            let duplication = output1.DuplicateOutput(&device).map_err(|e| {
-                if e.code() == DXGI_ERROR_UNSUPPORTED {
-                    RecorderError::Other(
-                        "Desktop Duplication is unavailable on this output (hybrid-GPU: run Clipify on the GPU driving the display)".into(),
-                    )
-                } else {
-                    hr(e)
+            let wgc = match WgcCapture::create(&device, output) {
+                Ok(capture) => {
+                    log::info!("[clipify::recorder] Windows Graphics Capture started for monitor");
+                    Some(capture)
                 }
-            })?;
-
-            let desc = duplication.GetDesc();
+                Err(e) => {
+                    log::warn!("[clipify::recorder] Windows Graphics Capture unavailable; using Desktop Duplication: {e}");
+                    None
+                }
+            };
+            let output1: IDXGIOutput1 = output.cast().map_err(hr)?;
+            let duplication = match output1.DuplicateOutput(&device) {
+                Ok(d) => Some(d),
+                Err(e) if wgc.is_some() => {
+                    log::warn!("[clipify::recorder] Desktop Duplication unavailable; continuing with WGC: {e}");
+                    None
+                }
+                Err(e) => return Err(hr(e)),
+            };
+            let (src_width, src_height) = if let Some(wgc) = wgc.as_ref() {
+                (wgc.width, wgc.height)
+            } else {
+                let desc = duplication.as_ref().unwrap().GetDesc();
+                (desc.ModeDesc.Width, desc.ModeDesc.Height)
+            };
 
             let adapter_name = String::from_utf16_lossy(
                 &adesc.Description[..adesc
@@ -1139,12 +1197,12 @@ mod win {
             let _ = adapter; // adapter kept alive through `device`
 
             Ok(Self {
-                src_width: desc.ModeDesc.Width,
-                src_height: desc.ModeDesc.Height,
+                src_width,
+                src_height,
                 device,
                 context,
                 duplication,
-                desc,
+                wgc,
                 adapter_name,
                 vram_mb: (adesc.DedicatedVideoMemory / (1024 * 1024)) as u64,
             })
@@ -1982,7 +2040,7 @@ mod win {
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
             // ---------------- build (or rebuild) the graphics stack -------
-            let gfx = match GraphicsStack::create(cfg.monitor_index) {
+            let mut gfx = match GraphicsStack::create(cfg.monitor_index) {
                 Ok(g) => g,
                 Err(e) => {
                     shared.recover(format!("capture device: {e}"));
@@ -2085,6 +2143,7 @@ mod win {
             let mut fps_frames = 0u32;
             let mut consecutive_acquire_errors = 0u32;
             let mut consecutive_pipeline_errors = 0u32;
+            let mut wgc_empty_frames = 0u32;
 
             // ---------------------------- steady-state capture ------------
             loop {
@@ -2121,15 +2180,49 @@ mod win {
                 let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
                 let mut resource: Option<IDXGIResource> = None;
 
-                let acquire = unsafe {
-                    gfx.duplication
-                        .AcquireNextFrame(0, &mut frame_info, &mut resource)
-                };
-
                 let mut texture: Option<ID3D11Texture2D> = None;
                 let mut frame_acquired = false;
+                // Keep the WinRT frame alive until conversion has finished.
+                let mut wgc_frame = None;
+                if let Some(wgc) = gfx.wgc.as_ref() {
+                    match wgc.pool.TryGetNextFrame() {
+                        Ok(frame) => {
+                            wgc_empty_frames = 0;
+                            let surface = frame.Surface();
+                            match surface.and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
+                                .and_then(|access| unsafe { access.GetInterface::<ID3D11Texture2D>() }) {
+                                Ok(t) => {
+                                    texture = Some(t);
+                                    wgc_frame = Some(frame);
+                                }
+                                Err(e) => {
+                                    log::warn!("[clipify::recorder] WGC surface unavailable; switching to Desktop Duplication: {e}");
+                                    gfx.wgc = None;
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            wgc_empty_frames += 1;
+                            if wgc_empty_frames >= cfg.target_fps.max(1) * 5 {
+                                log::warn!("[clipify::recorder] WGC produced no frames for five seconds; switching to Desktop Duplication");
+                                gfx.wgc = None;
+                            }
+                        }
+                    }
+                }
+
+                let acquire = if gfx.wgc.is_none() {
+                    let Some(duplication) = gfx.duplication.as_ref() else {
+                        shared.begin_rebuild("WGC stopped and Desktop Duplication is unavailable");
+                        continue 'outer;
+                    };
+                    Some(unsafe { duplication.AcquireNextFrame(0, &mut frame_info, &mut resource) })
+                } else {
+                    None
+                };
                 match acquire {
-                    Ok(()) => {
+                    None => {}
+                    Some(Ok(())) => {
                         frame_acquired = true;
                         consecutive_acquire_errors = 0;
                         if let Some(res) = resource.as_ref() {
@@ -2141,19 +2234,19 @@ mod win {
                             }
                         }
                     }
-                    Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    Some(Err(e)) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                         consecutive_acquire_errors = 0;
                         // Nothing changed on screen. The duplication surface
                         // is only valid between Acquire/ReleaseFrame, so we
                         // re-encode the last *converted* NV12 frame instead
                         // to keep the timeline constant-frame-rate.
                     }
-                    Err(e) if is_device_lost(&e) => {
+                    Some(Err(e)) if is_device_lost(&e) => {
                         shared
                             .begin_rebuild(format!("display capture lost during mode switch: {e}"));
                         continue 'outer;
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         consecutive_acquire_errors += 1;
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
                         if consecutive_acquire_errors >= 10 {
@@ -2169,7 +2262,7 @@ mod win {
                     let mut desc = D3D11_TEXTURE2D_DESC::default();
                     unsafe { t.GetDesc(&mut desc) };
                     if desc.Width != gfx.src_width || desc.Height != gfx.src_height {
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                        let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                         shared.begin_rebuild(format!(
                             "display size changed from {}x{} to {}x{}",
                             gfx.src_width, gfx.src_height, desc.Width, desc.Height
@@ -2188,7 +2281,7 @@ mod win {
                     } else if let Some(Err(e)) = texture.as_ref().map(|t| converter.convert(t)) {
                         if matches!(e, RecorderError::DeviceLost(_)) {
                             if frame_acquired {
-                                let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                             }
                             shared.begin_rebuild(format!(
                                 "video processor lost during display switch: {e}"
@@ -2200,7 +2293,7 @@ mod win {
                         consecutive_pipeline_errors += 1;
                         if consecutive_pipeline_errors >= 10 {
                             if frame_acquired {
-                                let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                             }
                             shared.begin_rebuild(format!("video processor repeatedly failed: {e}"));
                             continue 'outer;
@@ -2220,7 +2313,7 @@ mod win {
                         {
                             if matches!(e, RecorderError::DeviceLost(_)) {
                                 if frame_acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                    let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
                                 shared.begin_rebuild(format!(
                                     "encoder lost during display switch: {e}"
@@ -2232,7 +2325,7 @@ mod win {
                             consecutive_pipeline_errors += 1;
                             if consecutive_pipeline_errors >= 10 {
                                 if frame_acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                    let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
                                 shared.begin_rebuild(format!("encoder repeatedly failed: {e}"));
                                 continue 'outer;
@@ -2259,7 +2352,7 @@ mod win {
                         if let Err(e) = drain {
                             if matches!(e, RecorderError::DeviceLost(_)) {
                                 if frame_acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                    let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
                                 shared.begin_rebuild(format!(
                                     "encoder drain lost during display switch: {e}"
@@ -2270,7 +2363,7 @@ mod win {
                             consecutive_pipeline_errors += 1;
                             if consecutive_pipeline_errors >= 10 {
                                 if frame_acquired {
-                                    let _ = unsafe { gfx.duplication.ReleaseFrame() };
+                                    let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
                                 shared
                                     .begin_rebuild(format!("encoder drain repeatedly failed: {e}"));
@@ -2293,7 +2386,7 @@ mod win {
 
                 // Release only after a successful AcquireNextFrame.
                 if frame_acquired {
-                    if let Err(e) = unsafe { gfx.duplication.ReleaseFrame() } {
+                    if let Err(e) = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() } {
                         if is_device_lost(&e) {
                             shared.begin_rebuild(format!(
                                 "display capture lost while releasing frame: {e}"
@@ -2303,6 +2396,7 @@ mod win {
                         log::warn!("[clipify::recorder] release frame failed: {e}");
                     }
                 }
+                drop(wgc_frame);
 
                 if fps_window.elapsed() >= Duration::from_millis(500) {
                     *shared.capture_fps.write() =
