@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.4
+
+- Reinitialize the Media Foundation encoder session when rebuilding capture after a display change.
+
 ## 2.4.3
 
 - Show the recorder's normal buffering state as Recording and allow saving once frames are available.

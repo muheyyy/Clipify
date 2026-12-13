@@ -1967,18 +1967,22 @@ mod win {
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
     ) {
-        let _session = match MfSession::new() {
-            Ok(s) => s,
-            Err(e) => {
-                shared.fail(format!("Media Foundation unavailable: {e}"));
-                return;
-            }
-        };
-
         let clock = QpcClock::with_origin(shared.clock_origin.load(Ordering::Acquire));
         let mut backoff_ms = 40u64;
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
+            // A display reset can leave Media Foundation's encoder session in
+            // a rejected D3D-input state. Tear down MF with the graphics stack
+            // on every rebuild, as a full process restart would do.
+            let _session = match MfSession::new() {
+                Ok(s) => s,
+                Err(e) => {
+                    shared.recover(format!("Media Foundation unavailable: {e}"));
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                    backoff_ms = (backoff_ms * 2).min(2_000);
+                    continue 'outer;
+                }
+            };
             // ---------------- build (or rebuild) the graphics stack -------
             let gfx = match GraphicsStack::create(cfg.monitor_index) {
                 Ok(g) => g,
