@@ -46,6 +46,8 @@ function Main() {
   const [clips, setClips] = useState<ClipMetadata[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const restartRef = useRef(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -130,6 +132,9 @@ function Main() {
 
   const patch = useCallback(
     async (p: Partial<AppSettings>) => {
+      const restartRequest = RESTART_KEYS.some((k) => k in p) || "audioTracks" in p;
+      if (restartRef.current && restartRequest) return;
+      if (restartRequest) restartRef.current = true;
       try {
         const prev = settingsRef.current;
         const next = await api.updateSettings(p);
@@ -138,18 +143,29 @@ function Main() {
           RESTART_KEYS.some((k) => k in p) || ("audioTracks" in p && trackLayout(prev) !== trackLayout(next));
         const live = await api.stats().catch(() => null);
         if (needsRestart && live && live.state !== "idle") {
-          await api.stop();
-          setStats(await api.start(next));
-          notify("Aufnahme mit neuen Einstellungen neu gestartet");
+          setRestarting(true);
+          try {
+            setStats(await api.stop());
+            if (["targetFps", "bitrateKbps", "codec", "outputHeight"].some((k) => k in p)) {
+              await new Promise<void>((resolve) => window.setTimeout(resolve, 3_000));
+            }
+            setStats(await api.start(next));
+            notify("Aufnahme mit neuen Einstellungen neu gestartet");
+          } finally {
+            setRestarting(false);
+          }
         }
       } catch (e) {
         notify(String(e), true);
+      } finally {
+        if (restartRequest) restartRef.current = false;
       }
     },
     [notify],
   );
 
   const toggleRecording = async () => {
+    if (restartRef.current) return;
     try {
       setStats(recording ? await api.stop() : await api.start(settings));
     } catch (e) {
@@ -223,6 +239,7 @@ function Main() {
             settings={settings}
             stats={stats}
             recording={recording}
+            restarting={restarting}
             onToggleRecording={toggleRecording}
             onSaveClip={saveClip}
             onPatch={patch}
@@ -249,17 +266,14 @@ function Main() {
 
 /** Tiny always-on-top recording pill (separate "hud" window). */
 function Hud() {
-  const [stats, setStats] = useState<EngineStats | null>(null);
   useEffect(() => {
     document.documentElement.classList.add("hud");
     api.getSettings().then((s) => applyUi(uiPrefs(s))).catch(() => undefined);
-    const un = listen<EngineStats>(CHANNELS.stats, setStats);
-    return () => void un.then((f) => f());
   }, []);
   return (
     <div className="hud" data-tauri-drag-region>
       <span className="dot" />
-      REC {formatDuration(stats?.buffered_seconds ?? 0)}
+      RUNNING
     </div>
   );
 }

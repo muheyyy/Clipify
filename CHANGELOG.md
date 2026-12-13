@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.6
+
+- Wait three seconds between stopping and starting capture when changing quality.
+- Prevent overlapping preset changes during a restart.
+- Show a fixed Running status instead of a continuously updating timer.
+
 ## 2.4.5
 
 - Avoid a blocking Media Foundation shutdown during display recovery.

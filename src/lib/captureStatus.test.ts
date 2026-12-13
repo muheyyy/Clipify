@@ -6,7 +6,7 @@ const stats = (state: EngineStats["state"], ring_frames = 10) => ({ state, ring_
 
 describe("capture status", () => {
   it("treats buffering as active recording", () => {
-    expect(captureLabel(stats("buffering"), true)).toBe("Recording · 12s");
+    expect(captureLabel(stats("buffering"), true)).toBe("Running");
     expect(canSaveClip(stats("buffering"))).toBe(true);
   });
   it("waits for frames and reconnects after display loss", () => {

@@ -5,7 +5,7 @@ export function captureLabel(stats: EngineStats | null, en: boolean): string {
     case "recovering": return en ? "Reconnecting display…" : "Bildschirm wird neu verbunden…";
     case "starting": return en ? "Starting capture…" : "Aufnahme startet…";
     case "buffering":
-    case "flushing": return `${en ? "Recording" : "Aufnahme läuft"} · ${Math.round(stats.buffered_seconds)}s`;
+    case "flushing": return en ? "Running" : "Läuft";
     default: return en ? "Capture paused" : "Aufnahme pausiert";
   }
 }

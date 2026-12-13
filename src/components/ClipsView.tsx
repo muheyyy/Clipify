@@ -17,6 +17,7 @@ export function ClipsView({
   settings,
   stats,
   recording,
+  restarting,
   onToggleRecording,
   onSaveClip,
   onPatch,
@@ -28,6 +29,7 @@ export function ClipsView({
   settings: AppSettings;
   stats: EngineStats | null;
   recording: boolean;
+  restarting: boolean;
   onToggleRecording: () => void;
   onSaveClip: () => void;
   onPatch: (p: Partial<AppSettings>) => Promise<void>;
@@ -62,10 +64,10 @@ export function ClipsView({
   const presetLabel = en ? activePreset.toUpperCase() : (QUALITY_PRESETS.find((p) => p.id === activePreset)?.label ?? "Eigene").toUpperCase();
   const recovering = stats?.state === "recovering";
   const dashboard = <div className="capture-dashboard">
-    <button className={`capture-state ${recording && !recovering ? "live" : ""}`} onClick={onToggleRecording}><span className="dot" />{captureLabel(stats, en)}</button>
+    <button className={`capture-state ${recording && !recovering ? "live" : ""}`} disabled={restarting} onClick={onToggleRecording}><span className="dot" />{restarting ? (en ? "Restarting…" : "Starte neu…") : captureLabel(stats, en)}</button>
     <div className="capture-activity"><Icon name="game" /><span>{activity ? (en ? "Activity" : "Aktivität") : (en ? "Recent game" : "Letztes Spiel")}</span><strong>{activity?.title || clips.find((c) => c.game)?.game || (en ? "No game detected" : "Kein Spiel erkannt")}</strong></div>
-    <button className="capture-preset" onClick={cyclePreset} title={en ? "Switch quality preset and restart recording" : "Qualität wechseln und Aufnahme neu starten"}><span>{en ? "Quality" : "Qualität"}</span><strong>{presetLabel}</strong><small>{settings.outputHeight ? `${settings.outputHeight}p` : (en ? "Native" : "Nativ")} · {settings.targetFps} fps</small></button>
-    <button className="btn primary" disabled={!canSaveClip(stats)} onClick={onSaveClip}><Icon name="record" size={12} />{en ? "Save clip" : "Clip speichern"}</button>
+    <button className="capture-preset" disabled={restarting} onClick={cyclePreset} title={en ? "Switch quality preset and restart recording" : "Qualität wechseln und Aufnahme neu starten"}><span>{en ? "Quality" : "Qualität"}</span><strong>{presetLabel}</strong><small>{settings.outputHeight ? `${settings.outputHeight}p` : (en ? "Native" : "Nativ")} · {settings.targetFps} fps</small></button>
+    <button className="btn primary" disabled={restarting || !canSaveClip(stats)} onClick={onSaveClip}><Icon name="record" size={12} />{en ? "Save clip" : "Clip speichern"}</button>
   </div>;
 
   const list = useMemo(() => {
