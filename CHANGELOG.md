@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.3 — Tray and clip deletion fixes
+
+- Handle tray clicks delivered directly by Windows, including keyboard activation and double-clicks.
+- Restore the tray icon if Explorer loses it. Show a brief confirmation when the window closes to the tray.
+- Fix Recycle Bin errors when clip paths contain mixed slashes. The video and its saved edits move together.
+
 ## 3.0.2 — Lower memory use
 
 - Release Direct3D frame references after conversion and clean up graphics resources when restarting capture.

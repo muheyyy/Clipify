@@ -915,6 +915,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.key.available() {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                feedback::notify(if self.p.de {
+                    "Clipify läuft im Infobereich"
+                } else {
+                    "Clipify is running in the tray"
+                });
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
@@ -992,7 +997,10 @@ impl eframe::App for App {
                             }
                             .into();
                         }
-                        Err(e) => self.notice = e,
+                        Err(e) => {
+                            log(&format!("Recycle Bin: {e}"));
+                            self.notice = e;
+                        }
                     }
                     self.scan();
                 }

@@ -13,6 +13,9 @@ fn recycle(path: &Path) -> Result<(), String> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
             .map_err(|e| e.to_string())?;
+        // Shell parsing requires backslashes, even though fs accepts mixed paths.
+        let normalized: PathBuf = path.components().collect();
+        let path = normalized.as_path();
         let result = (|| -> windows::core::Result<bool> {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
             op.SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_NO_UI | FOFX_EARLYFAILURE)?;
@@ -401,6 +404,13 @@ mod tests {
         fs::write(&side, b"{}").unwrap();
         let other = dir.join("unrelated.txt");
         fs::write(&other, b"other").unwrap();
+        let mixed = dir.join("Nested/Folder").join("Test ü.mp4");
+        fs::create_dir_all(mixed.parent().unwrap()).unwrap();
+        fs::write(&mixed, b"temporary").unwrap();
+        recycle(&mixed).unwrap();
+        assert!(!mixed.exists());
+        fs::remove_dir(mixed.parent().unwrap()).unwrap();
+        fs::remove_dir(dir.join("Nested")).unwrap();
         recycle(&file).unwrap();
         assert!(!file.exists() && !side.exists());
         assert_eq!(fs::read(&other).unwrap(), b"other");

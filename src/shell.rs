@@ -7,6 +7,11 @@ use windows::{
 const TRAY: u32 = WM_APP + 10;
 const READD: u32 = WM_APP + 11;
 const SHOW: u32 = WM_APP + 12;
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+const MENU: u32 = WM_APP + 13;
+#[cfg(test)]
+const OWNER: PCWSTR = w!("Clipify.Native.Tray.Test");
+#[cfg(not(test))]
 const OWNER: PCWSTR = w!("Clipify.Native.Tray.030");
 
 pub fn existing() -> bool {
@@ -26,6 +31,18 @@ unsafe extern "system" fn explorer(
     _: usize,
     created: usize,
 ) -> LRESULT {
+    // Explorer can send callbacks directly to the window procedure. Only
+    // handling queued messages in GetMessage misses those clicks.
+    if msg == TRAY {
+        let event = l.0 as u32 & 0xffff;
+        let action = match event {
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => SHOW,
+            WM_RBUTTONUP | WM_CONTEXTMENU => MENU,
+            _ => return LRESULT(0),
+        };
+        let _ = PostMessageW(h, action, WPARAM(0), LPARAM(0));
+        return LRESULT(0);
+    }
     if msg != 0 && msg as usize == created {
         let _ = PostMessageW(h, READD, WPARAM(0), LPARAM(0));
     }
@@ -175,7 +192,7 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
             icon.szTip[i] = v;
         }
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        let _ = SetWindowSubclass(h, Some(explorer), 1, created as usize);
+        let hooked = SetWindowSubclass(h, Some(explorer), 1, created as usize).as_bool();
         let mut registered = Shell_NotifyIconW(NIM_ADD, &icon).as_bool();
         if registered {
             owner.store(h.0 as _, Ordering::Release);
@@ -215,6 +232,12 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
                 Err(TryRecvError::Disconnected) => break,
                 _ => {}
             }
+            if registered && retry.elapsed().as_secs() >= 10 {
+                registered = Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool();
+                if registered {
+                    retry = std::time::Instant::now();
+                }
+            }
             if msg.message == READD || (!registered && retry.elapsed().as_secs() >= 3) {
                 registered = Shell_NotifyIconW(NIM_ADD, &icon).as_bool()
                     || Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool();
@@ -224,7 +247,8 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
             let action = match msg.message {
                 WM_HOTKEY if msg.wParam.0 == id as usize => 3,
                 SHOW => 1,
-                TRAY => match msg.lParam.0 as u32 {
+                MENU => menu(h, de).unwrap_or_default(),
+                TRAY if !hooked => match msg.lParam.0 as u32 & 0xffff {
                     WM_LBUTTONUP => 1,
                     WM_RBUTTONUP | WM_CONTEXTMENU => menu(h, de).unwrap_or_default(),
                     _ => 0,
@@ -410,4 +434,63 @@ pub fn theme_caption(frame: &eframe::Frame, theme: super::themes::Theme) -> bool
         }
     }
     true
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Creates an isolated tray icon and hidden test window"]
+fn tray_restore() {
+    use std::time::Duration;
+    unsafe {
+        let target = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("Clipify restore fixture"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let (out, rx) = channel();
+        let (jobs, _) = channel();
+        let tray = start(out, Context::default(), jobs, target.0 as _);
+        for _ in 0..60 {
+            if tray.available() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let h = FindWindowW(w!("STATIC"), OWNER).unwrap();
+        for event in [WM_LBUTTONUP, NIN_KEYSELECT, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+            let _ = ShowWindow(target, SW_HIDE);
+            if event == NIN_KEYSELECT {
+                PostMessageW(h, TRAY, WPARAM(1), LPARAM(event as _)).unwrap();
+            } else {
+                SendMessageW(h, TRAY, WPARAM(1), LPARAM(event as _));
+            }
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(2)),
+                Ok(Event::Tray(1))
+            ));
+            for _ in 0..50 {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                if IsWindowVisible(target).as_bool() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(IsWindowVisible(target).as_bool());
+        }
+        drop(tray);
+        DestroyWindow(target).unwrap();
+    }
 }

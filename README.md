@@ -6,7 +6,7 @@
 
 Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the replay, adjust game audio, voice chat, music and microphone levels separately, then export a clip to share.
 
-**[Download Clipify Native 3.0.2 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.0.2/Clipify-Native-3.0.2-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.0.2) · [Changelog](CHANGELOG.md)
+**[Download Clipify Native 3.0.3 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.0.3/Clipify-Native-3.0.3-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.0.3) · [Changelog](CHANGELOG.md)
 
 ![Clipify Native clip library with recording status, search and favorites](assets/screenshots/clips.png)
 
@@ -18,11 +18,11 @@ Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one 
 | --- | --- |
 | [![Quality settings with H.264 and 1080p selected](assets/screenshots/quality.png)](assets/screenshots/quality.png) | [![OLED, Midnight, Aurora, Sunset and Light themes](assets/screenshots/appearance.png)](assets/screenshots/appearance.png) |
 
-**Already using 3.0.1?** Go to **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown.
+**Already using Clipify Native?** Go to **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown.
 
 ## Get started
 
-1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.0.2-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.0.3-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
 2. Open **Settings → Capture** to select a monitor and replay length. Choose your recording preset under **Quality**.
 3. Choose your sources under **Audio tracks**. For separate SteelSeries Sonar channels, select the individual outputs and disable any overlapping system mix to avoid doubled audio. Sonar routing must be active.
 4. Click **Start capture**. Press **Ctrl + Shift + F8** to save a clip or change the shortcut under **Hotkeys**.

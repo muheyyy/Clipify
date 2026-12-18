@@ -67,7 +67,7 @@ pub fn interrupted(de: bool) {
     });
 }
 
-fn notify(text: &'static str) {
+pub fn notify(text: &'static str) {
     let id = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = thread::Builder::new().spawn(move || unsafe {
         if let Err(e) = popup(text, id) {
