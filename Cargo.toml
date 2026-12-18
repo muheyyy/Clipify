@@ -1,6 +1,6 @@
 [package]
 name="clipify-native"
-version="3.0.4"
+version="3.0.5"
 edition="2021"
 license="MIT"
 [dependencies]
@@ -89,3 +89,6 @@ debug=0
 
 
 
+
+[patch.crates-io]
+winit = { path = "vendor/winit" }

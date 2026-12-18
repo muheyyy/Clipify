@@ -1098,6 +1098,7 @@ mod win {
         wgc: Option<WgcCapture>,
         pub adapter_name: String,
         pub vram_mb: u64,
+        pub luid: u64,
         pub src_width: u32,
         pub src_height: u32,
     }
@@ -1232,6 +1233,7 @@ mod win {
                 duplication,
                 wgc,
                 adapter_name,
+                luid: ((adesc.AdapterLuid.HighPart as u64) << 32) | adesc.AdapterLuid.LowPart as u64,
                 vram_mb: (adesc.DedicatedVideoMemory / (1024 * 1024)) as u64,
             })
         }
@@ -1410,7 +1412,9 @@ mod win {
         _activation: Option<Activation>,
         transform: IMFTransform,
         events: Option<IMFMediaEventGenerator>,
-        _dxgi_manager: IMFDXGIDeviceManager,
+        _dxgi_manager: Option<IMFDXGIDeviceManager>,
+        staging: Option<(ID3D11DeviceContext, ID3D11Texture2D)>,
+        attempt: usize,
         pub info: EncoderInfo,
         pub header: VideoFormatHeader,
         async_mode: bool,
@@ -1419,6 +1423,61 @@ mod win {
         width: u32,
         height: u32,
         fps: u32,
+    }
+
+    #[cfg(test)]
+    std::thread_local! {
+        static FAIL_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn stage(name: &'static str) -> impl FnOnce(windows::core::Error) -> RecorderError {
+        move |e| {
+            let error = hr(e);
+            log::warn!("encoder {name}: {error}");
+            error
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows GPU session with an encoder"]
+    fn encoder_paths() {
+        let _mf = MfSession::new().unwrap();
+        let gfx = GraphicsStack::create(0).unwrap();
+        let pixels = vec![128u8;1920*1080*3/2];
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width:1920,Height:1080,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC{Count:1,Quality:0}, ..Default::default()
+        };
+        let mut tex = None;
+        unsafe { gfx.device.CreateTexture2D(&desc,Some(&D3D11_SUBRESOURCE_DATA{
+            pSysMem:pixels.as_ptr().cast(),SysMemPitch:1920,SysMemSlicePitch:0
+        }),Some(&mut tex)).unwrap() };
+        let tex = tex.unwrap();
+        let matched = HardwareEncoder::enumerate(Codec::H264,Some(gfx.luid)).unwrap();
+        assert!(!matched.is_empty());
+        eprintln!("matched adapter MFT {}",matched[0].1);
+        for skip in [0,1,usize::MAX] {
+            FAIL_ATTEMPTS.with(|n| n.set(skip));
+            let mut enc = HardwareEncoder::create(&gfx.device,1920,1080,60,12000,Codec::H264,&gfx.adapter_name,gfx.vram_mb,gfx.luid,0).unwrap();
+            eprintln!("{} -> {}",gfx.adapter_name,enc.info.friendly_name);
+            assert_eq!(enc.info.hardware,skip!=usize::MAX);
+            assert_eq!(enc.staging.is_some(),skip!=0);
+            let mut packets = 0;
+            let mut keys = 0;
+            let mut sink = |p:Arc<[u8]>,_,_,key:bool| {
+                assert!(!p.is_empty());
+                packets += 1;
+                keys += key as usize;
+            };
+            for i in 0..60 {
+                enc.drain(&mut sink).unwrap();
+                enc.submit(&tex,i*166667,166667,i==0).unwrap();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            enc.drain(&mut sink).unwrap();
+            eprintln!("{packets} packets {keys} keys");
+            assert!(packets>0 && keys>0);
+        }
     }
 
     impl HardwareEncoder {
@@ -1431,7 +1490,45 @@ mod win {
             codec: Codec,
             adapter_name: &str,
             vram_mb: u64,
+            luid: u64,
+            skip: usize,
         ) -> RResult<Self> {
+            log::info!("capture GPU={adapter_name} luid={luid:016x} VRAM={vram_mb} MiB output={width}x{height} {fps}fps {bitrate_kbps}kbps requested={} skip={skip}",codec.as_str());
+            let mut attempt = 0;
+            let codecs: &[Codec] = if codec == Codec::Hevc { &[Codec::Hevc, Codec::H264] } else { &[Codec::H264] };
+            for &kind in codecs {
+                let mut candidates = Self::enumerate(kind,Some(luid)).unwrap_or_else(|e| {
+                    log::warn!("MFTEnum2 adapter filter failed: {e}");
+                    vec![]
+                });
+                if candidates.is_empty() {
+                    log::warn!("no adapter-specific {} MFT, using vendor preference",kind.as_str());
+                    candidates = Self::enumerate(kind,None).unwrap_or_else(|e| {
+                        log::warn!("MFTEnumEx failed: {e}");
+                        vec![]
+                    });
+                    let vendor = EncoderVendor::from_friendly_name(adapter_name);
+                    candidates.sort_by_key(|(_,name)| EncoderVendor::from_friendly_name(name) != vendor);
+                }
+                for (act,name) in candidates {
+                    for memory in [false,true] {
+                        attempt += 1;
+                        if attempt <= skip { continue; }
+                        let path = if memory {"system NV12"} else {"D3D11"};
+                        log::info!("attempt {attempt} {} {name} via {path}",kind.as_str());
+                        match Self::configure(device,width,height,fps,bitrate_kbps,kind,adapter_name,vram_mb,Some((act.clone(), name.clone())),memory,attempt) {
+                            Ok(enc)=>return Ok(enc),
+                            Err(e @ RecorderError::DeviceLost(_))=>return Err(e),
+                            Err(e)=>log::warn!("attempt {attempt} failed: {e}"),
+                        }
+                    }
+                }
+            }
+            log::warn!("trying Microsoft CPU H.264 with system NV12");
+            Self::configure(device,width,height,fps,bitrate_kbps,Codec::H264,adapter_name,vram_mb,None,true,0)
+        }
+
+        fn enumerate(codec: Codec, luid: Option<u64>) -> RResult<Vec<(IMFActivate,String)>> {
             unsafe {
                 let subtype = match codec {
                     Codec::H264 => MFVideoFormat_H264,
@@ -1451,17 +1548,17 @@ mod win {
 
                 let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
                 let mut count: u32 = 0;
-                MFTEnumEx(
-                    MFT_CATEGORY_VIDEO_ENCODER,
-                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                    Some(&in_info),
-                    Some(&out_info),
-                    &mut activates,
-                    &mut count,
-                )
-                .map_err(hr)?;
-
-                let mut chosen: Option<(IMFActivate, String)> = None;
+                let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+                if let Some(id) = luid {
+                    let mut attrs = None;
+                    MFCreateAttributes(&mut attrs,1).map_err(hr)?;
+                    let attrs = attrs.ok_or(RecorderError::NoEncoder)?;
+                    attrs.SetUINT64(&MFT_ENUM_ADAPTER_LUID,id).map_err(hr)?;
+                    MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER,flags,Some(&in_info),Some(&out_info),&attrs,&mut activates,&mut count)
+                } else {
+                    MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,flags,Some(&in_info),Some(&out_info),&mut activates,&mut count)
+                }.map_err(hr)?;
+                let mut candidates = Vec::new();
                 if !activates.is_null() {
                     let slice = std::slice::from_raw_parts_mut(activates, count as usize);
                     for act in slice.iter_mut().filter_map(Option::take) {
@@ -1479,21 +1576,36 @@ mod win {
                         } else {
                             "Hardware Encoder".to_string()
                         };
-                        if chosen.is_none() {
-                            chosen = Some((act, friendly));
-                        }
+                        candidates.push((act,friendly));
                     }
                     windows::Win32::System::Com::CoTaskMemFree(Some(
                         activates as *const std::ffi::c_void,
                     ));
                 }
 
-                // 2. Software fallback keeps ClipFlow usable on old iGPUs; it is
-                //    clearly reported to the UI so the user knows why the CPU is busy.
+                Ok(candidates)
+            }
+        }
+
+        fn configure(
+            device: &ID3D11Device,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate_kbps: u32,
+            codec: Codec,
+            adapter_name: &str,
+            vram_mb: u64,
+            chosen: Option<(IMFActivate,String)>,
+            memory: bool,
+            attempt: usize,
+        ) -> RResult<Self> {
+            unsafe {
+                let subtype = if codec == Codec::H264 {MFVideoFormat_H264} else {MFVideoFormat_HEVC};
                 let (transform, friendly, activation) = match chosen {
                     Some((act, name)) => {
                         let guard = Activation(act);
-                        let t: IMFTransform = guard.0.ActivateObject().map_err(hr)?;
+                        let t: IMFTransform = guard.0.ActivateObject().map_err(stage("ActivateObject"))?;
                         (t, name, Some(guard))
                     }
                     None => {
@@ -1502,7 +1614,7 @@ mod win {
                             None,
                             windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
                         )
-                        .map_err(|_| RecorderError::NoEncoder)?;
+                        .map_err(stage("CPU activation"))?;
                         (t, "Microsoft H.264 Encoder MFT".to_string(), None)
                     }
                 };
@@ -1512,25 +1624,30 @@ mod win {
                 let mut async_mode = false;
                 if let Some(a) = attrs.as_ref() {
                     if a.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1 {
-                        a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(hr)?;
+                        a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(stage("MF_TRANSFORM_ASYNC_UNLOCK"))?;
                         async_mode = true;
                     }
                     let _ = a.SetUINT32(&MF_LOW_LATENCY, 1);
-                    // Never let the MFT hold more than 1 frame: latency > memory.
-                    let _ = a.SetUINT32(&MF_SA_D3D11_AWARE, 1);
                 }
-
-                // 4. Bind our D3D11 device so the MFT reads the NV12 texture in
-                //    place (true zero-copy; no staging, no PCIe round trip).
-                let mut reset_token = 0u32;
-                let mut manager: Option<IMFDXGIDeviceManager> = None;
-                MFCreateDXGIDeviceManager(&mut reset_token, &mut manager).map_err(hr)?;
-                let manager =
-                    manager.ok_or_else(|| RecorderError::Other("no dxgi manager".into()))?;
-                manager.ResetDevice(device, reset_token).map_err(hr)?;
-                transform
-                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
-                    .map_err(hr)?;
+                let (manager, staging) = if memory {
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: width, Height: height, MipLevels: 1, ArraySize: 1,
+                        Format: DXGI_FORMAT_NV12, SampleDesc: DXGI_SAMPLE_DESC {Count:1,Quality:0},
+                        Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        ..Default::default()
+                    };
+                    let mut texture = None;
+                    device.CreateTexture2D(&desc,None,Some(&mut texture)).map_err(stage("staging texture"))?;
+                    (None,Some((device.GetImmediateContext().map_err(hr)?,texture.ok_or(RecorderError::NoEncoder)?)))
+                } else {
+                    let mut token = 0;
+                    let mut manager = None;
+                    MFCreateDXGIDeviceManager(&mut token,&mut manager).map_err(stage("MFCreateDXGIDeviceManager"))?;
+                    let manager = manager.ok_or(RecorderError::NoEncoder)?;
+                    manager.ResetDevice(device,token).map_err(stage("ResetDevice"))?;
+                    transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,manager.as_raw() as usize).map_err(stage("SET_D3D_MANAGER"))?;
+                    (Some(manager),None)
+                };
 
                 // 5. Output type first - that is the MFT contract.
                 let out_type = MFCreateMediaType().map_err(hr)?;
@@ -1554,7 +1671,7 @@ mod win {
                 }
                 // 1 key frame per second: fine-grained ring eviction + fast seek.
                 let _ = out_type.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps);
-                transform.SetOutputType(0, &out_type, 0).map_err(hr)?;
+                transform.SetOutputType(0, &out_type, 0).map_err(stage("SetOutputType"))?;
 
                 // 6. Input type: NV12 straight from the video processor.
                 let in_type = MFCreateMediaType().map_err(hr)?;
@@ -1570,7 +1687,7 @@ mod win {
                 set_attr_size(&in_type, &MF_MT_FRAME_SIZE, width, height)?;
                 set_attr_ratio(&in_type, &MF_MT_FRAME_RATE, fps, 1)?;
                 set_attr_ratio(&in_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
-                transform.SetInputType(0, &in_type, 0).map_err(hr)?;
+                transform.SetInputType(0, &in_type, 0).map_err(stage("SetInputType"))?;
 
                 // 7. Rate control - CBR keeps VBV predictable, which keeps the
                 //    ring buffer's memory ceiling predictable.
@@ -1594,13 +1711,18 @@ mod win {
 
                 transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                    .map_err(hr)?;
+                    .map_err(stage("MFT_MESSAGE_NOTIFY_BEGIN_STREAMING"))?;
                 transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-                    .map_err(hr)?;
+                    .map_err(stage("MFT_MESSAGE_NOTIFY_START_OF_STREAM"))?;
+
+                #[cfg(test)]
+                if attempt != 0 && FAIL_ATTEMPTS.with(|n| attempt <= n.get()) {
+                    return Err(RecorderError::Win("injected streaming failure".into()));
+                }
 
                 // Grab SPS/PPS for the muxer (present after type negotiation).
-                let negotiated = transform.GetOutputCurrentType(0).map_err(hr)?;
+                let negotiated = transform.GetOutputCurrentType(0).map_err(stage("GetOutputCurrentType"))?;
                 let mut sequence_header = Vec::new();
                 if let Ok(size) = negotiated.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
                     if size > 0 {
@@ -1625,9 +1747,10 @@ mod win {
                     events,
                     _activation: activation,
                     _dxgi_manager: manager,
+                    staging, attempt,
                     info: EncoderInfo {
                         vendor,
-                        friendly_name: friendly,
+                        friendly_name: if !hardware {format!("{friendly} (CPU)")} else if memory {format!("{friendly} (system memory)")} else {friendly},
                         codec: codec.as_str().to_string(),
                         hardware,
                         adapter_name: adapter_name.to_string(),
@@ -1682,8 +1805,30 @@ mod win {
                     self.pending_input -= 1;
                 }
 
-                let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
-                    .map_err(hr)?;
+                let buffer = if let Some((ctx,readback)) = &self.staging {
+                    let rows = self.height as usize * 3 / 2;
+                    let width = self.width as usize;
+                    let len = (rows * width) as u32;
+                    let buf = MFCreateMemoryBuffer(len).map_err(stage("NV12 allocation"))?;
+                    ctx.CopyResource(readback,texture);
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    ctx.Map(readback,0,D3D11_MAP_READ,0,Some(&mut mapped)).map_err(stage("NV12 readback"))?;
+                    let mut dst = std::ptr::null_mut();
+                    let locked = buf.Lock(&mut dst,None,None);
+                    if locked.is_ok() {
+                        for row in 0..rows {
+                            std::ptr::copy_nonoverlapping(mapped.pData.cast::<u8>().add(row * mapped.RowPitch as usize),dst.add(row * width),width);
+                        }
+                    }
+                    ctx.Unmap(readback,0);
+                    locked.map_err(hr)?;
+                    buf.Unlock().map_err(hr)?;
+                    buf.SetCurrentLength(len).map_err(hr)?;
+                    buf
+                } else {
+                    MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+                        .map_err(stage("MFCreateDXGISurfaceBuffer"))?
+                };
 
                 // 2D buffers report their length lazily; the MFT needs it set.
                 if let Ok(b2d) = buffer.cast::<IMF2DBuffer>() {
@@ -1725,9 +1870,16 @@ mod win {
                         self.pending_output -= 1;
                     }
                     let mut status = 0u32;
+                    let info = self.transform.GetOutputStreamInfo(0).map_err(stage("GetOutputStreamInfo"))?;
+                    let caller = if info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32 == 0 {
+                        let sample = MFCreateSample().map_err(hr)?;
+                        let buffer = MFCreateMemoryBuffer(info.cbSize.max(1)).map_err(stage("output allocation"))?;
+                        sample.AddBuffer(&buffer).map_err(hr)?;
+                        Some(sample)
+                    } else {None};
                     let mut out = [MFT_OUTPUT_DATA_BUFFER {
                         dwStreamID: 0,
-                        pSample: std::mem::ManuallyDrop::new(None),
+                        pSample: std::mem::ManuallyDrop::new(caller),
                         dwStatus: 0,
                         pEvents: std::mem::ManuallyDrop::new(None),
                     }];
@@ -1792,7 +1944,8 @@ mod win {
                     Err(e) if e.code() == MF_E_MULTIPLE_SUBSCRIBERS => return Ok(()),
                     Err(e) => return Err(hr(e)),
                 };
-                let kind = evt.GetType().unwrap_or(0);
+                let kind = evt.GetType().map_err(hr)?;
+                evt.GetStatus().map_err(hr)?.ok().map_err(stage("async event"))?;
                 match me_transform_need_input_or(kind) {
                     EventKind::NeedInput => self.pending_input += 1,
                     EventKind::HaveOutput => self.pending_output += 1,
@@ -2095,6 +2248,7 @@ mod win {
         let clock = QpcClock::with_origin(shared.clock_origin.load(Ordering::Acquire));
         let mut backoff_ms = 40u64;
         let mut encoder_failures = 0u32;
+        let mut skip = 0;
         let mut fallback_level = 0u32;
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
@@ -2155,10 +2309,12 @@ mod win {
                 cfg.codec,
                 &gfx.adapter_name,
                 gfx.vram_mb,
+                gfx.luid, skip,
             ) {
                 Ok(e) => e,
                 Err(e) => {
                     shared.recover(format!("encoder: {e}"));
+                    skip = 0;
                     encoder_failures += 1;
                     if encoder_failures >= 3 && fallback_level < 2 {
                         fallback_level += 1;
@@ -2171,6 +2327,7 @@ mod win {
                 }
             };
 
+            log::info!("selected {} codec={} hardware={} async={}",encoder.info.friendly_name,encoder.info.codec,encoder.info.hardware,encoder.async_mode);
             *shared.encoder.write() = encoder.info.clone();
             *shared.dimensions.write() = encoder.dimensions();
             *fmt.lock() = Some(encoder.header.clone());
@@ -2203,6 +2360,7 @@ mod win {
             let mut consecutive_acquire_errors = 0u32;
             let mut consecutive_pipeline_errors = 0u32;
             let mut wgc_empty_frames = 0u32;
+            let mut first_packet = true;
             let mut last_output = Instant::now();
 
             // ---------------------------- steady-state capture ------------
@@ -2216,6 +2374,7 @@ mod win {
                 if shared.privacy_gate.load(Ordering::Acquire) {
                     last_output = Instant::now();
                 } else if last_output.elapsed() >= Duration::from_secs(10) {
+                    skip = encoder.attempt;
                     shared.begin_rebuild("no encoded video for 10 seconds");
                     continue 'outer;
                 }
@@ -2382,6 +2541,10 @@ mod win {
                         // before they issue the next NeedInput event.
                         let ring = Arc::clone(&shared.ring);
                         let mut on_video = |payload: Arc<[u8]>, pts, dur, key| {
+                            if first_packet {
+                                log::info!("first encoded packet {} bytes, keyframe={key}",payload.len());
+                                first_packet = false;
+                            }
                             last_output = Instant::now();
                             ring.lock().push(EncodedPacket {
                                 track: TrackKind::Video,
@@ -2393,7 +2556,14 @@ mod win {
                             });
                         };
                         if let Err(e) = encoder.drain(&mut on_video) {
-                            log::warn!("[clipify::recorder] encoder pre-drain failed: {e}");
+                            if frame_acquired {
+                                let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
+                            }
+                            if !matches!(e, RecorderError::DeviceLost(_)) {
+                                skip = encoder.attempt;
+                            }
+                            shared.begin_rebuild(format!("encoder pre-drain failed: {e}"));
+                            continue 'outer;
                         }
 
                         let submit_succeeded = match encoder.submit(converter.output(), pts, frame_hns, force_key) {
@@ -2414,6 +2584,7 @@ mod win {
                                 if frame_acquired {
                                     let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
+                                skip = encoder.attempt;
                                 shared.begin_rebuild(format!("encoder repeatedly failed: {e}"));
                                 continue 'outer;
                             }
@@ -2445,6 +2616,7 @@ mod win {
                                 if frame_acquired {
                                     let _ = unsafe { gfx.duplication.as_ref().unwrap().ReleaseFrame() };
                                 }
+                                skip = encoder.attempt;
                                 shared
                                     .begin_rebuild(format!("encoder drain repeatedly failed: {e}"));
                                 continue 'outer;

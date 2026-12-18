@@ -26,7 +26,25 @@ use std::{
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Clipify Native")
 }
+struct CaptureLog;
+impl log::Log for CaptureLog {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() <= log::Level::Info && m.target().starts_with("clipify_native::media::recorder")
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            log(&format!("{} {}", record.level(), record.args()));
+        }
+    }
+    fn flush(&self) {}
+}
 fn log(s: &str) {
+    static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_lock) = FILE_LOCK.try_lock() else { return };
+    let path = home().join("native.log");
+    if path.metadata().is_ok_and(|m| m.len() >= 4 * 1024 * 1024) {
+        let _ = fs::rename(&path, home().join("native.previous.log"));
+    }
     use std::io::Write;
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
@@ -299,7 +317,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
         if pending.as_ref().is_some_and(|(t, _)| Instant::now() >= *t) {
             let (_, mut cfg) = pending.take().unwrap();
             cfg.target_fps = cfg.target_fps.min(120);
-            log(&format!("starting {}p {}fps", cfg.height, cfg.target_fps));
+            log(&format!("starting {}p {}fps monitor={}", cfg.height, cfg.target_fps, cfg.monitor_index));
 
             if let Err(err) = e.start(cfg) {
                 failure = Some(err.to_string());
@@ -401,13 +419,22 @@ struct App {
 }
 fn main() -> eframe::Result {
     let _ = fs::create_dir_all(home());
-    std::panic::set_hook(Box::new(|e| log(&e.to_string())));
+    std::panic::set_hook(Box::new(|e| {
+        let msg = e.payload().downcast_ref::<String>().map(String::as_str)
+            .or_else(||e.payload().downcast_ref::<&str>().copied()).unwrap_or("unknown panic");
+        let at = e.location().map(|l|format!("{}:{}",l.file().rsplit(['/', '\\']).next().unwrap_or("?"),l.line())).unwrap_or_default();
+        log(&format!("v{} panic at {at} {msg}",env!("CARGO_PKG_VERSION")));
+    }));
     if updates::helper() {
         return Ok(());
     }
     if shell::existing() {
         return Ok(());
     }
+    if log::set_logger(&CaptureLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    log(&format!("Clipify Native v{} started",env!("CARGO_PKG_VERSION")));
     editor::cleanup();
     let opt = eframe::NativeOptions {
         viewport: ViewportBuilder::default()

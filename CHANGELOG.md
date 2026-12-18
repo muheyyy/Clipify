@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.5 — Windows encoder recovery and keyboard stability
+
+- Prefer the capture adapter on multi-GPU systems. Retry with system-memory NV12 input if Direct3D input fails. Try H.264 if HEVC fails, then Microsoft software H.264.
+- Log adapter, selected input path, setup errors and first encoded packet in `%LOCALAPPDATA%\Clipify Native\native.log`. One previous log is kept after 4 MiB.
+- Ignore orphaned Windows dead-key messages that could crash the app when typing accents. Includes a local patch to winit 0.30.13 in `vendor/winit`.
+
 ## 3.0.4 — Windows startup and first-run settings
 
 - Added optional Windows sign-in startup and a minimized-to-tray option under System.
