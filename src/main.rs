@@ -1,0 +1,1251 @@
+#![windows_subsystem = "windows"]
+mod art;
+mod feedback;
+mod gallery;
+mod themes;
+mod updates;
+use art::Icon;
+mod drag;
+mod editor;
+mod foreground;
+mod settings;
+mod shell;
+use base64::Engine;
+use clipify_native::media::{audio::*, recorder::enumerate_monitors, *};
+use eframe::egui::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::mpsc::*,
+    thread,
+    time::{Duration, Instant},
+};
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Clipify Native")
+}
+fn log(s: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home().join("native.log"))
+    {
+        let _ = writeln!(f, "{} {s}", chrono::Local::now());
+    }
+}
+fn open(p: impl AsRef<std::ffi::OsStr>) {
+    let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+struct Pref {
+    auto_updates: bool,
+    save_volume: u8,
+    icons: HashMap<String, usize>,
+    cfg: RecorderConfig,
+    de: bool,
+    auto: bool,
+    stars: HashSet<String>,
+    accent: [u8; 3],
+    size: f32,
+    details: bool,
+    compact: bool,
+    round: u8,
+    tray: bool,
+    key: u32,
+    mute: bool,
+    group: bool,
+    #[serde(skip_serializing)]
+    light: bool,
+    theme: themes::Theme,
+    accents: HashMap<u8, [u8; 3]>,
+}
+fn track(name: String, source: TrackSource) -> TrackSpec {
+    TrackSpec {
+        name,
+        source,
+        volume: 100,
+        noise_suppression: false,
+        send_to_stream: false,
+        stream_volume: 100,
+        send_to_monitor: false,
+        monitor_volume: 100,
+    }
+}
+impl Default for Pref {
+    fn default() -> Self {
+        let mut cfg = RecorderConfig::default();
+        cfg.height = 1080;
+        cfg.output_dir =
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join("Videos/Clipify Native");
+        cfg.audio_tracks
+            .push(track("System".into(), TrackSource::System));
+        Self {
+            cfg,
+            auto_updates: true,
+            save_volume: 65,
+            de: false,
+            auto: false,
+            icons: Default::default(),
+            stars: Default::default(),
+            accent: [141, 123, 255],
+            size: 270.,
+            details: true,
+            compact: false,
+            round: 8,
+            tray: false,
+            key: 0x677,
+            mute: false,
+            group: false,
+            light: false,
+            theme: Default::default(),
+            accents: Default::default(),
+        }
+    }
+}
+const PRE: [(u32, u32, u32); 4] = [
+    (720, 30, 6000),
+    (1080, 60, 12000),
+    (0, 60, 25000),
+    (0, 60, 50000),
+];
+fn preset(c: &RecorderConfig) -> usize {
+    PRE.iter()
+        .position(|v| *v == (c.height, c.target_fps, c.bitrate_kbps))
+        .unwrap_or(4)
+}
+fn apply(c: &mut RecorderConfig, i: usize) {
+    (c.height, c.target_fps, c.bitrate_kbps) = PRE[i];
+}
+enum Job {
+    #[cfg(all(test, feature = "headless-sim"))]
+    Interrupt,
+    Feedback(u8, bool),
+    Run(Option<RecorderConfig>),
+    Save(Option<String>),
+    Gain(Vec<u32>),
+    Quit,
+}
+enum Event {
+    Tray(i32),
+    Recycled(String, Result<(), String>),
+    Conflict(u32, u32),
+    Stats(EngineStats),
+    Saved(String),
+    Error(String),
+    Library(Vec<ClipMetadata>),
+}
+#[derive(Default)]
+struct Recovery {
+    recovering_since: Option<Instant>,
+    interrupted: bool,
+    healthy_since: Option<Instant>,
+    attempts: u32,
+}
+impl Recovery {
+    fn needs_alert(&mut self, now: Instant, stopped: bool, recovering: bool) -> bool {
+        if stopped {
+            return true;
+        }
+        if !recovering {
+            self.recovering_since = None;
+            return false;
+        }
+        self.healthy_since = None;
+        now.duration_since(*self.recovering_since.get_or_insert(now)) >= Duration::from_secs(3)
+    }
+    fn interrupt(&mut self) -> bool {
+        self.healthy_since = None;
+        !std::mem::replace(&mut self.interrupted, true)
+    }
+    fn delay(&mut self) -> Duration {
+        let seconds = (3u64 << self.attempts.min(4)).min(30);
+        self.attempts = self.attempts.saturating_add(1);
+        Duration::from_secs(seconds)
+    }
+    fn observe(&mut self, now: Instant, healthy: bool) {
+        if !healthy {
+            self.healthy_since = None;
+        } else if self.interrupted
+            && now.duration_since(*self.healthy_since.get_or_insert(now)) >= Duration::from_secs(5)
+        {
+            *self = Self::default();
+        }
+    }
+}
+
+#[test]
+fn retry_policy() {
+    let mut r = Recovery::default();
+    let now = Instant::now();
+    assert!(r.interrupt());
+    for seconds in [3, 6, 12, 24, 30, 30] {
+        assert!(!r.interrupt());
+        assert_eq!(r.delay().as_secs(), seconds);
+    }
+    r.observe(now, true);
+    r.observe(now + Duration::from_secs(3), false);
+    r.observe(now + Duration::from_secs(5), true);
+    assert!(r.interrupted);
+    r.observe(now + Duration::from_secs(10), true);
+    assert!(r.interrupt());
+    assert_eq!(r.delay().as_secs(), 3);
+}
+
+fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
+    let mut recovery = Recovery::default();
+    let mut desired: Option<RecorderConfig> = None;
+
+    let mut feedback_settings = None;
+    let e = CaptureEngine::new();
+    let mut pending: Option<(Instant, RecorderConfig)> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            #[cfg(all(test, feature = "headless-sim"))]
+            Ok(Job::Interrupt) => e.stop(),
+            Ok(Job::Run(cfg)) => {
+                recovery = Recovery::default();
+                desired = cfg.clone();
+                let running = e.is_running();
+                if running || e.capture_exited() {
+                    e.stop();
+                }
+                pending = cfg.map(|c| {
+                    (
+                        Instant::now()
+                            + Duration::from_secs(if running || pending.is_some() { 3 } else { 0 }),
+                        c,
+                    )
+                });
+            }
+            Ok(Job::Feedback(v, de)) => feedback_settings = Some((v, de)),
+            Ok(Job::Save(game)) => {
+                e.set_output_subfolder(game);
+                let _ = tx.send(match e.flush_to_disk(None) {
+                    Ok(c) => {
+                        if let Some((v, de)) = feedback_settings {
+                            feedback::show(v, de, false);
+                        }
+                        editor::remember(&c);
+                        Event::Saved(c.file_name)
+                    }
+                    Err(err) => Event::Error(err.to_string()),
+                });
+            }
+            Ok(Job::Gain(g)) => {
+                if let Some(cfg) = &mut desired {
+                    for (a, v) in cfg.audio_tracks.iter_mut().zip(&g) {
+                        a.volume = *v;
+                    }
+                }
+                if let Some((_, cfg)) = &mut pending {
+                    for (a, v) in cfg.audio_tracks.iter_mut().zip(&g) {
+                        a.volume = *v
+                    }
+                }
+                e.set_track_volumes(&g)
+            }
+            Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                e.stop();
+                break;
+            }
+            _ => {}
+        }
+        let mut failure = None;
+        if pending.as_ref().is_some_and(|(t, _)| Instant::now() >= *t) {
+            let (_, mut cfg) = pending.take().unwrap();
+            cfg.target_fps = cfg.target_fps.min(120);
+            log(&format!("starting {}p {}fps", cfg.height, cfg.target_fps));
+
+            if let Err(err) = e.start(cfg) {
+                failure = Some(err.to_string());
+            }
+        }
+        if pending.is_some() {
+            continue;
+        }
+        let mut stats = e.stats();
+        if let Some(cfg) = desired.as_ref() {
+            let stopped = failure.is_some()
+                || !e.is_running()
+                || e.capture_exited()
+                || matches!(stats.state, EngineState::Idle | EngineState::Error);
+            // The engine rebuilds display devices itself. Avoid racing that rebuild.
+            let alert = recovery.needs_alert(
+                Instant::now(),
+                stopped,
+                stats.state == EngineState::Recovering,
+            );
+            if stats.state == EngineState::Recovering && !alert {
+                stats.last_error = None;
+            }
+            if alert {
+                if recovery.interrupt() {
+                    if let Some((_, de)) = feedback_settings {
+                        feedback::interrupted(de);
+                    }
+                    log(&format!(
+                        "capture interrupted: {:?}",
+                        failure.as_ref().or(stats.last_error.as_ref())
+                    ));
+                }
+            }
+            if stopped {
+                let delay = recovery.delay();
+                let reason = failure
+                    .or_else(|| stats.last_error.clone())
+                    .unwrap_or_else(|| "capture thread exited".into());
+                log(&format!("{reason}, retry in {}s", delay.as_secs()));
+                stats.state = EngineState::Recovering;
+                stats.last_error = Some(reason);
+                e.stop();
+                pending = Some((Instant::now() + delay, cfg.clone()));
+            }
+            recovery.observe(
+                Instant::now(),
+                stats.state == EngineState::Buffering && stats.ring_frames > 0,
+            );
+        }
+        let _ = tx.send(Event::Stats(stats));
+    }
+}
+struct App {
+    updates: updates::Updates,
+    pending_delete: Option<ClipMetadata>,
+    deleting: HashSet<String>,
+    caption_light: Option<themes::Theme>,
+    editor: Option<editor::Editor>,
+    p: Pref,
+    settings: bool,
+    section: usize,
+    query: String,
+    filter: String,
+    stars: bool,
+    sort: usize,
+    clips: Vec<ClipMetadata>,
+    images: HashMap<String, TextureHandle>,
+    devices: Vec<AudioDevice>,
+    monitors: Vec<MonitorInfo>,
+    tx: Sender<Job>,
+    events: Sender<Event>,
+    rx: Receiver<Event>,
+    stats: EngineStats,
+    running: bool,
+    restart: Option<Instant>,
+    notice: String,
+    activity: String,
+    poll: Instant,
+    path: String,
+    key: shell::Tray,
+    scanning: bool,
+    again: bool,
+    quit: bool,
+}
+fn main() -> eframe::Result {
+    let _ = fs::create_dir_all(home());
+    std::panic::set_hook(Box::new(|e| log(&e.to_string())));
+    if updates::helper() {
+        return Ok(());
+    }
+    if shell::existing() {
+        return Ok(());
+    }
+    editor::cleanup();
+    let opt = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/clipify.png")).unwrap(),
+            )
+            .with_inner_size([1100., 720.])
+            .with_min_inner_size([860., 560.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Clipify Native",
+        opt,
+        Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
+            let mut p: Pref = fs::read(home().join("settings.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            if !home().join("settings.json").exists() {
+                if let Some(legacy) = std::env::var_os("APPDATA")
+                    .and_then(|root| {
+                        fs::read(PathBuf::from(root).join("Clipify/settings.json")).ok()
+                    })
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|j| j["outputDir"].as_str().map(PathBuf::from))
+                    .filter(|path| path.is_absolute() && path.is_dir())
+                {
+                    p.cfg.output_dir = legacy;
+                }
+            }
+            if p.light {
+                p.theme = themes::Theme::Light;
+                p.light = false;
+            }
+            if p.key <= 12 || p.cfg.target_fps > 120 {
+                if p.key <= 12 {
+                    p.key = 0x600 + 0x6f + p.key.max(1);
+                }
+                p.cfg.target_fps = p.cfg.target_fps.min(120);
+                if let Err(e) = fs::write(
+                    home().join("settings.json"),
+                    serde_json::to_vec_pretty(&p).unwrap(),
+                ) {
+                    log(&e.to_string());
+                }
+            }
+            let (tx, jobs) = channel();
+            let (events, rx) = channel();
+            let _ = tx.send(Job::Feedback(p.save_volume, p.de));
+            let out = events.clone();
+            thread::spawn(move || worker(jobs, out));
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let RawWindowHandle::Win32(window) = cc.window_handle()?.as_raw() else {
+                unreachable!()
+            };
+            let key = shell::start(
+                events.clone(),
+                cc.egui_ctx.clone(),
+                tx.clone(),
+                window.hwnd.get(),
+            );
+            let _ = key.send((p.key, p.group, p.de));
+            let mut a = App {
+                updates: Default::default(),
+                pending_delete: None,
+                deleting: Default::default(),
+                caption_light: None,
+                path: p.cfg.output_dir.display().to_string(),
+                running: p.auto,
+                restart: p.auto.then(Instant::now),
+                p,
+                editor: None,
+                settings: std::env::args_os().any(|arg| arg == "--settings"),
+                section: 2,
+                query: String::new(),
+                filter: String::new(),
+                stars: false,
+                sort: 0,
+                clips: vec![],
+                images: Default::default(),
+                devices: list_audio_devices(),
+                monitors: enumerate_monitors(),
+                tx,
+                events,
+                rx,
+                stats: CaptureEngine::new().stats(),
+                notice: String::new(),
+                activity: String::new(),
+                poll: Instant::now(),
+                key,
+                scanning: false,
+                again: false,
+                quit: false,
+            };
+            if std::env::args_os().any(|a| a == "--update-failed") {
+                a.notice = if a.p.de {
+                    "Update abgebrochen oder fehlgeschlagen."
+                } else {
+                    "Update cancelled or failed. Check native.log."
+                }
+                .into();
+            }
+            a.scan();
+            Ok(Box::new(a))
+        }),
+    )
+}
+fn detail_family() -> FontFamily {
+    FontFamily::Name("Detail".into())
+}
+
+fn setup_fonts(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut regular = fonts.families[&FontFamily::Proportional].clone();
+    for (name, bytes, family) in [
+        (
+            "Lato",
+            include_bytes!("../assets/fonts/Lato-Regular.ttf").as_slice(),
+            &mut regular,
+        ),
+        (
+            "Lato Bold",
+            include_bytes!("../assets/fonts/Lato-Bold.ttf").as_slice(),
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        family.insert(0, name.into());
+    }
+    fonts.families.insert(detail_family(), regular);
+    ctx.set_fonts(fonts);
+    ctx.style_mut(|style| {
+        style
+            .text_styles
+            .insert(TextStyle::Small, FontId::new(11., detail_family()));
+    });
+}
+fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as _, (v >> 8) as _, v as _)
+}
+impl App {
+    fn scan(&mut self) {
+        if self.scanning {
+            self.again = true;
+            return;
+        }
+        self.scanning = true;
+        let dir = self.p.cfg.output_dir.clone();
+        let tx = self.events.clone();
+        thread::spawn(move || {
+            let clips = library::scan_directory(&dir, true).unwrap_or_else(|e| {
+                let _ = tx.send(Event::Error(e.to_string()));
+                vec![]
+            });
+            let _ = tx.send(Event::Library(clips));
+        });
+    }
+    fn toggle(&mut self) {
+        self.running = !self.running;
+        self.notice.clear();
+        self.restart = self.running.then(Instant::now);
+        if !self.running {
+            let _ = self.tx.send(Job::Run(None));
+        }
+    }
+    fn save_clip(&self) {
+        let _ = self.tx.send(Job::Save(
+            (self.p.group && !self.activity.is_empty()).then(|| self.activity.clone()),
+        ));
+    }
+    fn gains(&self) -> Vec<u32> {
+        self.p
+            .cfg
+            .audio_tracks
+            .iter()
+            .map(|t| {
+                if self.p.mute && matches!(t.source, TrackSource::Mic | TrackSource::Input { .. }) {
+                    0
+                } else {
+                    t.volume
+                }
+            })
+            .collect()
+    }
+
+    fn gallery(&mut self, ui: &mut Ui) {
+        let de = self.p.de;
+        let t = |a, b| if de { b } else { a };
+        let c = &self.p.cfg;
+        let i = preset(c);
+        let quality = if de {
+            ["NIEDRIG", "MITTEL", "HOCH", "ULTRA", "EIGENE"]
+        } else {
+            ["LOW", "MEDIUM", "HIGH", "ULTRA", "CUSTOM"]
+        };
+        let detail = format!(
+            "{}  ·  {} fps",
+            if c.height == 0 {
+                "Native".into()
+            } else {
+                format!("{}p", c.height)
+            },
+            c.target_fps
+        );
+        let active =
+            self.running && self.restart.is_none() && self.stats.state == EngineState::Buffering;
+        let state = if active {
+            t("Running", "Läuft")
+        } else if self.running {
+            if self.stats.state == EngineState::Recovering {
+                t("Restarting…", "Neustart…")
+            } else {
+                t("Starting…", "Startet…")
+            }
+        } else {
+            t("Start capture", "Starten")
+        };
+        let muted = settings::muted(ui);
+        gallery::glow(ui);
+        let width = ui.available_width();
+        let accent = ui.visuals().selection.bg_fill;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
+            for (index, w) in [146., width - 146. - 124. - 117. - 24., 124., 117.]
+                .into_iter()
+                .enumerate()
+            {
+                let (r, res) = ui.allocate_exact_size(
+                    vec2(w, 66.),
+                    if index == 1 {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
+                );
+                let p = ui.painter();
+                gallery::glass(
+                    ui,
+                    r,
+                    self.p.round + 10,
+                    res.hovered() && index != 1,
+                    if index == 3 {
+                        Some(if active {
+                            accent
+                        } else {
+                            accent.gamma_multiply(0.52)
+                        })
+                    } else {
+                        None
+                    },
+                );
+                let text = |pos, align, label: &str, size, c| {
+                    p.text(pos, align, label, FontId::proportional(size), c);
+                };
+                let fg = ui.visuals().strong_text_color();
+                match index {
+                    0 => {
+                        p.circle_filled(
+                            r.left_center() + vec2(20., 0.),
+                            4.,
+                            if active {
+                                rgb(0x43d88b)
+                            } else if self.running {
+                                rgb(0xf9bd62)
+                            } else {
+                                muted
+                            },
+                        );
+                        text(
+                            r.left_center() + vec2(34., 0.),
+                            Align2::LEFT_CENTER,
+                            state,
+                            14.,
+                            fg,
+                        );
+                        if res
+                            .on_hover_text(t("Toggle recording", "Aufnahme umschalten"))
+                            .clicked()
+                        {
+                            self.toggle()
+                        }
+                    }
+                    1 => {
+                        art::draw(ui, Icon::Game, r.left_center() + vec2(24., 0.), muted);
+                        text(
+                            r.left_center() + vec2(45., 0.),
+                            Align2::LEFT_CENTER,
+                            t("Activity", "Aktivität"),
+                            13.,
+                            muted,
+                        );
+                        let name = if self.activity.is_empty() {
+                            "Desktop"
+                        } else {
+                            &self.activity
+                        };
+                        let rect =
+                            Rect::from_min_max(r.min + vec2(109., 0.), r.max - vec2(12., 0.));
+                        ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        )
+                        .add(Label::new(RichText::new(name).strong().size(14.)).truncate())
+                        .on_hover_text(name);
+                    }
+                    2 => {
+                        text(
+                            r.center() - vec2(0., 18.),
+                            Align2::CENTER_CENTER,
+                            t("QUALITY", "QUALITÄT"),
+                            10.,
+                            muted,
+                        );
+                        text(r.center(), Align2::CENTER_CENTER, quality[i], 14., fg);
+                        text(
+                            r.center() + vec2(0., 18.),
+                            Align2::CENTER_CENTER,
+                            &detail,
+                            11.,
+                            muted,
+                        );
+                        if res
+                            .on_hover_text(t(
+                                "Switch preset and restart recording",
+                                "Qualität wechseln und Aufnahme neu starten",
+                            ))
+                            .clicked()
+                        {
+                            apply(&mut self.p.cfg, (i + 1) % 4)
+                        }
+                    }
+                    _ => {
+                        art::draw(
+                            ui,
+                            Icon::Save,
+                            r.left_center() + vec2(20., 0.),
+                            Color32::WHITE,
+                        );
+                        text(
+                            r.center() + vec2(8., 0.),
+                            Align2::CENTER_CENTER,
+                            t("Save clip", "Speichern"),
+                            14.,
+                            Color32::WHITE,
+                        );
+                        if res.on_hover_text(shell::shortcut(self.p.key)).clicked() && active {
+                            self.save_clip()
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(17.);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if self.stars {
+                    t("Favorites", "Favoriten")
+                } else {
+                    t("All clips", "Alle Clips")
+                })
+                .size(24.)
+                .strong(),
+            );
+            let n = if self.stars {
+                self.clips
+                    .iter()
+                    .filter(|c| self.p.stars.contains(&c.path))
+                    .count()
+            } else {
+                self.clips.len()
+            };
+            Frame::new()
+                .fill(accent.gamma_multiply(0.22))
+                .inner_margin(Margin::symmetric(8, 3))
+                .corner_radius(10)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(n.to_string()).size(12.).strong());
+                });
+        });
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            Frame::new()
+                .fill(settings::surface(ui))
+                .stroke(settings::edge(ui))
+                .corner_radius(7)
+                .inner_margin(Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(16., 28.), Sense::hover());
+                        settings::symbol(ui, 8, r.center(), muted);
+                        ui.add(
+                            TextEdit::singleline(&mut self.query)
+                                .desired_width(if width < 900. { 145. } else { 190. })
+                                .frame(false)
+                                .hint_text(t("Search clips", "Clips suchen")),
+                        );
+                    });
+                });
+            self.stars = settings::choices(
+                ui,
+                &[t("All", "Alle"), t("Favorites", "Favoriten")],
+                self.stars as usize,
+            ) == 1;
+            let sorts = [
+                t("Newest", "Neueste"),
+                t("Oldest", "Älteste"),
+                t("Largest", "Größte"),
+            ];
+            ComboBox::from_id_salt("sort")
+                .selected_text(sorts[self.sort])
+                .show_ui(ui, |ui| {
+                    for (i, s) in sorts.iter().enumerate() {
+                        ui.selectable_value(&mut self.sort, i, *s);
+                    }
+                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if art::button(
+                    ui,
+                    Icon::Folder,
+                    t("Folder", "Ordner"),
+                    t("Open folder", "Ordner öffnen"),
+                    false,
+                )
+                .clicked()
+                {
+                    open(&self.p.cfg.output_dir)
+                }
+                if art::button(ui, Icon::Reset, "", t("Refresh", "Aktualisieren"), false).clicked()
+                {
+                    self.scan()
+                }
+                ui.colored_label(
+                    muted,
+                    format!(
+                        "{:.1} MB",
+                        self.clips.iter().map(|c| c.size_bytes).sum::<u64>() as f64 / 1e6
+                    ),
+                );
+            });
+        });
+        ui.add_space(10.);
+
+        let mut clips: Vec<_> = self
+            .clips
+            .iter()
+            .filter(|c| {
+                (!self.stars || self.p.stars.contains(&c.path))
+                    && format!("{} {}", c.title, c.game.as_deref().unwrap_or(""))
+                        .to_lowercase()
+                        .contains(&self.query.to_lowercase())
+            })
+            .collect();
+        if self.sort == 1 {
+            clips.reverse()
+        } else if self.sort == 2 {
+            clips.sort_by_key(|c| std::cmp::Reverse(c.size_bytes))
+        }
+        if clips.is_empty() {
+            ui.add_space(60.);
+            ui.vertical_centered(|ui| {
+                ui.weak(if self.scanning {
+                    t("Loading…", "Laden…")
+                } else {
+                    t("No clips here yet", "Noch keine Clips")
+                });
+            });
+        }
+        let gap = 16.;
+        let cols = ((ui.available_width() + gap) / (self.p.size + gap))
+            .floor()
+            .max(1.) as usize;
+        let w = ((ui.available_width() - gap * (cols - 1) as f32 - 8.) / cols as f32).floor();
+        ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            for row in clips.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    for &c in row {
+                        if ui.is_rect_visible(Rect::from_min_size(
+                            ui.next_widget_position(),
+                            vec2(w, w * 0.5625 + 84.),
+                        )) {
+                            if !self.images.contains_key(&c.path) {
+                                if let Some(png) = c
+                                    .thumbnail
+                                    .as_ref()
+                                    .and_then(|s| s.split(',').next_back())
+                                    .and_then(|s| {
+                                        base64::engine::general_purpose::STANDARD.decode(s).ok()
+                                    })
+                                    .and_then(|b| image::load_from_memory(&b).ok())
+                                {
+                                    let img = png.to_rgba8();
+                                    self.images.insert(
+                                        c.path.clone(),
+                                        ui.ctx().load_texture(
+                                            &c.path,
+                                            ColorImage::from_rgba_unmultiplied(
+                                                [img.width() as _, img.height() as _],
+                                                &img,
+                                            ),
+                                            Default::default(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        match gallery::card(
+                            ui,
+                            w,
+                            c,
+                            &self.p,
+                            self.images.get(&c.path),
+                            self.deleting.contains(&c.path),
+                        ) {
+                            gallery::Action::Open => {
+                                self.editor = Some(editor::Editor::new(c.clone(), &self.p))
+                            }
+                            gallery::Action::Delete => self.pending_delete = Some(c.clone()),
+                            gallery::Action::Star => {
+                                if !self.p.stars.remove(&c.path) {
+                                    self.p.stars.insert(c.path.clone());
+                                }
+                            }
+                            gallery::Action::None => {}
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if self.caption_light != Some(self.p.theme) && shell::theme_caption(frame, self.p.theme) {
+            self.caption_light = Some(self.p.theme);
+        }
+        ctx.request_repaint_after(Duration::from_millis(450));
+        if self.p.tray && !self.quit && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.key.available() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
+        self.updates.poll(self.p.auto_updates);
+        let old = self.p.clone();
+        if let Some(key) = shell::take_key() {
+            self.p.key = key;
+        }
+        if shell::picking() {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            if !self.settings || self.section != 4 {
+                shell::listen(false)
+            }
+        }
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                Event::Tray(action) => {
+                    if action == 4 {
+                        self.quit = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        return;
+                    }
+                    if action == 2 {
+                        self.settings = true;
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                Event::Conflict(request, previous) => {
+                    if self.p.key == request {
+                        if previous != 0 {
+                            self.p.key = previous;
+                        }
+                        self.notice = format!(
+                            "{} · {}",
+                            shell::shortcut(request),
+                            if self.p.de {
+                                "Tastenkombination nicht verfügbar"
+                            } else {
+                                "Shortcut unavailable"
+                            }
+                        );
+                    }
+                }
+                Event::Stats(s) => {
+                    if let Some(e) = s.last_error.as_ref().or(s.audio_error.as_ref()) {
+                        if &self.notice != e {
+                            log(e);
+                            self.notice = e.clone()
+                        }
+                    }
+                    self.stats = s;
+                }
+                Event::Error(s) => {
+                    log(&s);
+                    self.notice = s;
+                }
+                Event::Saved(s) => {
+                    self.notice = s;
+                    self.scan()
+                }
+                Event::Recycled(path, result) => {
+                    self.deleting.remove(&path);
+                    match result {
+                        Ok(()) => {
+                            self.p.stars.remove(&path);
+                            self.images.remove(&path);
+                            self.clips.retain(|c| c.path != path);
+                            self.notice = if self.p.de {
+                                "In den Papierkorb verschoben"
+                            } else {
+                                "Moved to Recycle Bin"
+                            }
+                            .into();
+                        }
+                        Err(e) => self.notice = e,
+                    }
+                    self.scan();
+                }
+                Event::Library(v) => {
+                    self.scanning = false;
+                    if self.again {
+                        self.again = false;
+                        self.scan()
+                    } else {
+                        self.clips = v;
+                        self.images
+                            .retain(|p, _| self.clips.iter().any(|c| &c.path == p));
+                    }
+                }
+            }
+        }
+        if self.poll.elapsed().as_secs() >= 2 {
+            self.poll = Instant::now();
+            if let Some(name) = foreground::foreground_exe().filter(|n| !n.starts_with("clipify")) {
+                self.activity = name.trim_end_matches(".exe").to_owned();
+            }
+        }
+        let [r, g, b] = self.p.accent;
+        let accent = Color32::from_rgb(r, g, b);
+        let mut v = if self.p.theme == themes::Theme::Light {
+            Visuals::light()
+        } else {
+            Visuals::dark()
+        };
+        if self.p.theme != themes::Theme::Light {
+            v.panel_fill = Color32::BLACK;
+            v.window_fill = rgb(0x0c0c0c);
+            v.faint_bg_color = rgb(0x101010);
+            v.widgets.noninteractive.bg_stroke.color = rgb(0x292929);
+            v.widgets.hovered.weak_bg_fill = rgb(0x242424);
+            v.widgets.hovered.bg_fill = rgb(0x303030);
+            v.widgets.active.weak_bg_fill = rgb(0x323232);
+            v.extreme_bg_color = Color32::BLACK;
+            v.widgets.inactive.bg_fill = rgb(0x121212);
+            v.widgets.inactive.fg_stroke.color = rgb(0xd0d5e0);
+            v.widgets.noninteractive.bg_fill = rgb(0x252525);
+            v.widgets.inactive.weak_bg_fill = rgb(0x121212);
+            v.override_text_color = Some(rgb(0xf5f5f5));
+        }
+        self.p.theme.apply(&mut v);
+        ctx.data_mut(|d| d.insert_temp(Id::new("palette"), self.p.theme));
+        v.widgets.inactive.corner_radius = self.p.round.into();
+        v.selection.bg_fill = accent;
+        v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
+        ctx.set_visuals(v);
+        ctx.style_mut(|s| {
+            s.spacing.item_spacing = vec2(9., if self.p.compact { 4. } else { 8. });
+            s.spacing.button_padding = vec2(12., 7.);
+            s.spacing.interact_size.y = 30.;
+        });
+        let de = self.p.de;
+        TopBottomPanel::top("bar")
+            .frame(
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 0))
+                    .fill(self.p.theme.bar()),
+            )
+            .exact_height(54.)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(8.);
+                    let (r, _) = ui.allocate_exact_size(vec2(21., 30.), Sense::hover());
+                    settings::symbol(ui, 10, r.center(), rgb(0x71c8fc));
+                    ui.label(RichText::new("Clipify Native").size(15.).strong());
+                    ui.add_space(14.);
+                    ui.selectable_value(&mut self.settings, false, "Clips");
+                    ui.selectable_value(
+                        &mut self.settings,
+                        true,
+                        if de { "Einstellungen" } else { "Settings" },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.updates.pending() && ui.button("Update").clicked() {
+                            self.settings = true;
+                            self.section = 6;
+                            self.query.clear();
+                        }
+                        if settings::tool(ui, 4, false, if de { "Tastenkürzel" } else { "Hotkeys" })
+                        {
+                            self.settings = true;
+                            self.section = 4;
+                        }
+                        if settings::tool(
+                            ui,
+                            9,
+                            self.p.mute,
+                            if de {
+                                "Mikrofon umschalten"
+                            } else {
+                                "Toggle microphone"
+                            },
+                        ) {
+                            self.p.mute = !self.p.mute;
+                        }
+                    });
+                });
+            });
+        if !self.notice.is_empty() {
+            TopBottomPanel::bottom("notice").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("×").clicked() {
+                        self.notice.clear()
+                    }
+                    ui.label(&self.notice);
+                });
+            });
+        }
+        if self.settings {
+            if let Some(e) = &self.editor {
+                e.pause()
+            }
+            self.options(ctx)
+        } else {
+            CentralPanel::default()
+                .frame(Frame::central_panel(&ctx.style()).inner_margin(24))
+                .show(ctx, |ui| {
+                    if let Some(e) = &mut self.editor {
+                        if e.show(ui, &mut self.p) {
+                            self.editor = None
+                        }
+                    } else {
+                        self.gallery(ui)
+                    }
+                });
+        }
+        gallery::confirm(self, ctx);
+        let json = |p: &Pref| serde_json::to_vec_pretty(p).unwrap();
+        if json(&old) != json(&self.p) {
+            if let Err(err) = fs::write(home().join("settings.json"), json(&self.p)) {
+                self.notice = err.to_string()
+            }
+            if old.save_volume != self.p.save_volume || old.de != self.p.de {
+                let _ = self.tx.send(Job::Feedback(self.p.save_volume, self.p.de));
+            }
+            if old.key != self.p.key || old.group != self.p.group || old.de != self.p.de {
+                let _ = self.key.send((self.p.key, self.p.group, self.p.de));
+            }
+            if old.cfg.output_dir != self.p.cfg.output_dir {
+                self.scan()
+            }
+            let mut prev = old.cfg;
+            for (a, b) in prev.audio_tracks.iter_mut().zip(&self.p.cfg.audio_tracks) {
+                a.volume = b.volume;
+            }
+            if self.running
+                && serde_json::to_vec(&prev).ok() != serde_json::to_vec(&self.p.cfg).ok()
+            {
+                self.restart = Some(Instant::now() + Duration::from_millis(450));
+            } else if self.running {
+                let _ = self.tx.send(Job::Gain(self.gains()));
+            }
+        }
+        if self.restart.is_some_and(|t| Instant::now() >= t) {
+            self.restart = None;
+            let mut cfg = self.p.cfg.clone();
+            for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {
+                a.volume = g;
+            }
+            let _ = self.tx.send(Job::Run(Some(cfg)));
+            self.stats.state = EngineState::Starting;
+        }
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Job::Quit);
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Records a local desktop sample with system audio"]
+fn preset_switch() {
+    let (tx, jobs) = channel();
+    let (events, rx) = channel();
+    let handle = thread::spawn(move || worker(jobs, events));
+    let mut cfg = Pref::default().cfg;
+    cfg.output_dir = std::env::temp_dir().join("clipify-fps-test");
+    for i in [0, 1, 2, 1] {
+        apply(&mut cfg, i);
+        tx.send(Job::Run(Some(cfg.clone()))).unwrap();
+        let until = Instant::now() + Duration::from_secs(16);
+        loop {
+            assert!(Instant::now() < until, "timed out");
+            match rx.recv_timeout(Duration::from_secs(12)).unwrap() {
+                Event::Stats(s)
+                    if s.target_fps == cfg.target_fps
+                        && (cfg.height == 0 || s.height == cfg.height)
+                        && s.buffered_seconds > 3.0 =>
+                {
+                    println!(
+                        "{}p {} frames / {}s",
+                        s.height, s.ring_frames, s.buffered_seconds
+                    );
+                    assert!(
+                        s.ring_frames as f32 / s.buffered_seconds > 0.9 * cfg.target_fps as f32
+                    );
+                    break;
+                }
+
+                _ => {}
+            }
+        }
+    }
+    tx.send(Job::Save(None)).unwrap();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(4)).unwrap() {
+            Event::Saved(path) => {
+                println!("{path}");
+                break;
+            }
+            Event::Error(msg) => panic!("{msg}"),
+            _ => {}
+        }
+    }
+    tx.send(Job::Quit).unwrap();
+    handle.join().unwrap();
+}
+
+#[cfg(all(test, feature = "headless-sim"))]
+#[test]
+fn automatic_restart() {
+    let (tx, jobs) = channel();
+    let (events, rx) = channel();
+    let handle = thread::spawn(move || worker(jobs, events));
+    let mut cfg = Pref::default().cfg;
+    cfg.audio_tracks.clear();
+    let wait = |state| {
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Event::Stats(s) = rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                if s.state == state {
+                    break;
+                }
+            }
+        }
+    };
+    tx.send(Job::Run(Some(cfg))).unwrap();
+    wait(EngineState::Buffering);
+    tx.send(Job::Interrupt).unwrap();
+    wait(EngineState::Recovering);
+    wait(EngineState::Buffering);
+    tx.send(Job::Interrupt).unwrap();
+    wait(EngineState::Recovering);
+    tx.send(Job::Run(None)).unwrap();
+    wait(EngineState::Idle);
+    let until = Instant::now() + Duration::from_secs(7);
+    while Instant::now() < until {
+        if let Event::Stats(s) = rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+            assert_eq!(s.state, EngineState::Idle);
+        }
+    }
+    tx.send(Job::Quit).unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn short_display_changes_are_silent() {
+    let mut r = Recovery::default();
+    let t = Instant::now();
+    assert!(!r.needs_alert(t, false, true));
+    assert!(!r.needs_alert(t + Duration::from_secs(2), false, false));
+    assert!(!r.needs_alert(t + Duration::from_secs(9), false, true));
+    assert!(r.needs_alert(t + Duration::from_secs(12), false, true));
+    assert!(r.needs_alert(t, true, false));
+}

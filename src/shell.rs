@@ -1,0 +1,413 @@
+use super::{Context, Event};
+use std::sync::mpsc::*;
+use windows::{
+    core::*,
+    Win32::UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+};
+const TRAY: u32 = WM_APP + 10;
+const READD: u32 = WM_APP + 11;
+const SHOW: u32 = WM_APP + 12;
+const OWNER: PCWSTR = w!("Clipify.Native.Tray.030");
+
+pub fn existing() -> bool {
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("STATIC"), OWNER) {
+            return PostMessageW(h, SHOW, WPARAM(0), LPARAM(0)).is_ok();
+        }
+        false
+    }
+}
+
+unsafe extern "system" fn explorer(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    created: usize,
+) -> LRESULT {
+    if msg != 0 && msg as usize == created {
+        let _ = PostMessageW(h, READD, WPARAM(0), LPARAM(0));
+    }
+    DefSubclassProc(h, msg, w, l)
+}
+
+unsafe fn menu(h: HWND, de: bool) -> Result<i32> {
+    let m = CreatePopupMenu()?;
+    let result = (|| {
+        AppendMenuW(
+            m,
+            MF_STRING,
+            1,
+            if de {
+                w!("Clipify öffnen")
+            } else {
+                w!("Open Clipify")
+            },
+        )?;
+        SetMenuDefaultItem(m, 1, 0)?;
+        AppendMenuW(
+            m,
+            MF_STRING,
+            2,
+            if de {
+                w!("&Einstellungen")
+            } else {
+                w!("&Settings")
+            },
+        )?;
+        AppendMenuW(
+            m,
+            MF_STRING,
+            3,
+            if de {
+                w!("Clip speichern")
+            } else {
+                w!("Save clip")
+            },
+        )?;
+        AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+        AppendMenuW(
+            m,
+            MF_STRING,
+            4,
+            if de {
+                w!("&Beenden")
+            } else {
+                w!("&Quit Clipify")
+            },
+        )?;
+        let mut p = Default::default();
+        GetCursorPos(&mut p)?;
+        let _ = SetForegroundWindow(h);
+        let choice = TrackPopupMenu(
+            m,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            p.x,
+            p.y,
+            0,
+            h,
+            None,
+        )
+        .0;
+        let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0));
+
+        Ok(choice)
+    })();
+    let _ = DestroyMenu(m);
+    result
+}
+
+use std::sync::{
+    atomic::{AtomicIsize, Ordering},
+    Arc,
+};
+pub struct Tray {
+    tx: Sender<(u32, bool, bool)>,
+    owner: Arc<AtomicIsize>,
+}
+impl Tray {
+    pub fn send(
+        &self,
+        config: (u32, bool, bool),
+    ) -> std::result::Result<(), SendError<(u32, bool, bool)>> {
+        self.tx.send(config)
+    }
+    pub fn available(&self) -> bool {
+        self.owner.load(Ordering::Acquire) != 0
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        let raw = self.owner.swap(0, Ordering::AcqRel);
+        if raw != 0 {
+            let icon = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
+                hWnd: HWND(raw as _),
+                uID: 1,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
+            }
+        }
+    }
+}
+
+pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: isize) -> Tray {
+    let (tx, rx) = channel::<(u32, bool, bool)>();
+    let tray = Tray {
+        tx,
+        owner: Arc::new(AtomicIsize::new(0)),
+    };
+    let owner = tray.owner.clone();
+    std::thread::spawn(move || unsafe {
+        let Ok(h) = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            OWNER,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        ) else {
+            return;
+        };
+        let mut icon = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
+            hWnd: h,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: TRAY,
+            hIcon: LoadIconW(
+                windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(),
+                PCWSTR(1usize as _),
+            )
+            .unwrap_or_default(),
+            ..Default::default()
+        };
+        for (i, v) in "Clipify Native".encode_utf16().enumerate() {
+            icon.szTip[i] = v;
+        }
+        let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        let _ = SetWindowSubclass(h, Some(explorer), 1, created as usize);
+        let mut registered = Shell_NotifyIconW(NIM_ADD, &icon).as_bool();
+        if registered {
+            owner.store(h.0 as _, Ordering::Release);
+        }
+        let mut retry = std::time::Instant::now();
+        let mut de = false;
+        SetTimer(h, 1, 300, None);
+        let mut group = false;
+        let mut active = 0;
+        let mut id = 1;
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            match rx.try_recv() {
+                Ok((key, g, language)) => {
+                    de = language;
+                    group = g;
+                    if active != key {
+                        let next = 3 - id;
+                        if RegisterHotKey(
+                            h,
+                            next,
+                            HOT_KEY_MODIFIERS((key >> 8) & 15) | MOD_NOREPEAT,
+                            key & 255,
+                        )
+                        .is_ok()
+                        {
+                            if active != 0 {
+                                let _ = UnregisterHotKey(h, id);
+                            }
+                            id = next;
+                            active = key;
+                        } else {
+                            let _ = out.send(Event::Conflict(key, active));
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => break,
+                _ => {}
+            }
+            if msg.message == READD || (!registered && retry.elapsed().as_secs() >= 3) {
+                registered = Shell_NotifyIconW(NIM_ADD, &icon).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool();
+                owner.store(if registered { h.0 as isize } else { 0 }, Ordering::Release);
+                retry = std::time::Instant::now();
+            }
+            let action = match msg.message {
+                WM_HOTKEY if msg.wParam.0 == id as usize => 3,
+                SHOW => 1,
+                TRAY => match msg.lParam.0 as u32 {
+                    WM_LBUTTONUP => 1,
+                    WM_RBUTTONUP | WM_CONTEXTMENU => menu(h, de).unwrap_or_default(),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            match action {
+                1 | 2 | 4 => {
+                    let _ = out.send(Event::Tray(action));
+                    let window = HWND(main as _);
+                    let _ = ShowWindowAsync(
+                        window,
+                        if IsIconic(window).as_bool() {
+                            SW_RESTORE
+                        } else {
+                            SW_SHOW
+                        },
+                    );
+                    ctx.request_repaint();
+                }
+                3 => {
+                    let _ = jobs.send(super::Job::Save(if group {
+                        super::foreground::foreground_exe()
+                            .filter(|n| !n.starts_with("clipify") && n != "explorer.exe")
+                            .map(|n| n.trim_end_matches(".exe").to_owned())
+                    } else {
+                        None
+                    }));
+                    ctx.request_repaint();
+                }
+                _ => {}
+            }
+            DispatchMessageW(&msg);
+        }
+        owner.store(0, Ordering::Release);
+        let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
+        if active != 0 {
+            let _ = UnregisterHotKey(h, id);
+        }
+        let _ = DestroyWindow(h);
+    });
+    tray
+}
+
+use std::cell::Cell;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+thread_local! {static PICK:Cell<Option<u32>>=const{Cell::new(None)};}
+pub fn shortcut(key: u32) -> String {
+    let mut parts = Vec::new();
+    for (flag, name) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
+        if key >> 8 & flag != 0 {
+            parts.push(name.to_string())
+        }
+    }
+    let vk = key & 255;
+    let mut buf = [0u16; 64];
+    let scan = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+    let n = unsafe {
+        GetKeyNameTextW(
+            (((scan & 255) << 16) | if scan > 255 { 1 << 24 } else { 0 }) as i32,
+            &mut buf,
+        )
+    };
+    parts.push(if (112..=135).contains(&vk) {
+        format!("F{}", vk - 111)
+    } else if n > 0 {
+        String::from_utf16_lossy(&buf[..n as usize])
+    } else {
+        format!("VK {vk}")
+    });
+    parts.join(" + ")
+}
+unsafe extern "system" fn capture(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_KILLFOCUS || msg == WM_NCDESTROY {
+        PICK.set(None);
+        let _ = RemoveWindowSubclass(h, Some(capture), id);
+    }
+    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        let vk = w.0 as u32;
+        if matches!(vk,16..=18|91|92|160..=165) || l.0 & (1 << 30) != 0 {
+            return LRESULT(0);
+        }
+        let mut code = vk;
+        for (key, mask) in [(17, 2), (18, 1), (16, 4), (91, 8), (92, 8)] {
+            if GetKeyState(key) < 0 {
+                code |= mask << 8;
+            }
+        }
+        PICK.set(if code == 27 {
+            None
+        } else {
+            Some(if code <= 12 { code | 0x10000 } else { code })
+        });
+        let _ = RemoveWindowSubclass(h, Some(capture), id);
+        return LRESULT(0);
+    }
+    DefSubclassProc(h, msg, w, l)
+}
+pub fn picking() -> bool {
+    PICK.get() == Some(0)
+}
+pub fn take_key() -> Option<u32> {
+    let k = PICK.get().filter(|v| *v != 0);
+    if k.is_some() {
+        PICK.set(None)
+    }
+    k
+}
+pub fn listen(on: bool) {
+    unsafe {
+        let h = GetActiveWindow();
+        if on && !h.is_invalid() && SetWindowSubclass(h, Some(capture), 77, 0).as_bool() {
+            PICK.set(Some(0));
+        } else {
+            PICK.set(None);
+            let _ = RemoveWindowSubclass(h, Some(capture), 77);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Uses a local Windows message window and briefly registers a test shortcut"]
+fn shortcut_rebind() {
+    unsafe {
+        let h = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            w!("Clipify shortcut test"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(SetWindowSubclass(h, Some(capture), 77, 0).as_bool());
+        PICK.set(Some(0));
+        SendMessageW(h, WM_KEYDOWN, WPARAM(0x4b), LPARAM(0));
+        assert_eq!(take_key().unwrap() & 255, 0x4b);
+        assert_eq!(shortcut(0x677), "Ctrl + Shift + F8");
+        let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+        RegisterHotKey(h, 1, mods, 0x86).unwrap();
+        assert!(RegisterHotKey(h, 2, mods, 0x86).is_err());
+        UnregisterHotKey(h, 1).unwrap();
+        DestroyWindow(h).unwrap();
+    }
+}
+
+pub fn theme_caption(frame: &eframe::Frame, theme: super::themes::Theme) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Graphics::Dwm::*;
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return false;
+    };
+    let h = HWND(raw.hwnd.get() as _);
+    let light = theme == super::themes::Theme::Light;
+    let [r, g, b, _] = theme.bar().to_array();
+    for (attr, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(!light)),
+        (DWMWA_CAPTION_COLOR, u32::from_le_bytes([r, g, b, 0])),
+        (DWMWA_TEXT_COLOR, if light { 0x151515 } else { 0xffffff }),
+        (DWMWA_BORDER_COLOR, if light { 0xdedede } else { 0x181818 }),
+    ] {
+        if let Err(err) =
+            unsafe { DwmSetWindowAttribute(h, attr, (&value as *const u32).cast(), 4) }
+        {
+            super::log(&format!("Title bar attribute {}: {err}", attr.0));
+        }
+    }
+    true
+}

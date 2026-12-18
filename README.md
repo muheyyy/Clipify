@@ -1,52 +1,61 @@
 <p align="center">
-  <img src="assets/certificated-ai-sloop-tiny.png" alt="Certificated AI Slop banner" width="720">
+  <img src="assets/certificated-ai-sloop-tiny.png" alt="Certificated AI Slop" width="650">
 </p>
 
-# Clipify
+# Clipify Native
 
-Clipify is a Windows instant replay app built with Rust, Tauri, and React. It keeps a rolling capture buffer and saves clips with separate audio tracks, so you can adjust Gaming, Chat, Media, and microphone levels in the editor before exporting.
+Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the replay, adjust game audio, voice chat, music and microphone levels separately, then export a clip to share.
 
-## Screenshots
+**[Download Clipify Native 3.0.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.0.1/Clipify-Native-3.0.1-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.0.1) · [Changelog](CHANGELOG.md)
 
-### Clip library
+![Clipify Native clip library with recording status, search and favorites](assets/screenshots/clips.png)
 
-Search recent captures, check the current recording state, and open a clip for editing.
+## Recording and appearance
 
-![Clipify clip library](assets/screenshots/clip-library-wide.png)
+Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one of five themes and customize the accent color, spacing and thumbnail size.
 
-### Audio tracks
+| Recording quality | Appearance |
+| --- | --- |
+| [![Quality settings with H.264 and 1080p selected](assets/screenshots/quality.png)](assets/screenshots/quality.png) | [![OLED, Midnight, Aurora, Sunset and Light themes](assets/screenshots/appearance.png)](assets/screenshots/appearance.png) |
 
-Keep Gaming, Chat, Media, and other outputs on separate tracks for the clip editor.
+## Get started
 
-![Clipify audio track settings](assets/screenshots/audio-settings-wide.png)
+1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.0.1-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+2. Open **Settings → Capture** to select a monitor and replay length. Choose your recording preset under **Quality**.
+3. Choose your sources under **Audio tracks**. For separate SteelSeries Sonar channels, select the individual outputs and disable any overlapping system mix to avoid doubled audio. Sonar routing must be active.
+4. Click **Start capture**. Press **Ctrl + Shift + F8** to save a clip or change the shortcut under **Hotkeys**.
+5. Open a clip in **Clips** to edit it. On first launch, Native uses your old Clipify library when the configured folder exists. Existing Native settings take priority. For a fresh install the library is in `%USERPROFILE%\Videos\Clipify Native`.
 
-## Features
+## System tray
 
-- Record a display into a rolling buffer and save the last few seconds with a configurable hotkey.
-- Capture system audio, selected applications, Windows playback devices, and microphone inputs as separate tracks.
-- Mix, mute, and solo tracks in the editor. Save trim positions on the original clip.
-- Export a temporary MP4 with an editable file name and a target size of 10, 50, or 100 MB. The default name uses the game and day/month of the clip.
-- Optional local noise suppression for microphone tracks and optional live stream mix to a selected audio output.
-- Search and organize clips, view recent game activity, and switch recording quality presets.
-- English interface by default, with German available in Settings. Clipify runs in the system tray and restores its existing window when opened again.
+Enable **Settings → System → Close to system tray** to keep recording after closing the window. Left-click the tray icon or launch Clipify again to reopen it. Right-click for **Open Clipify**, **Settings**, **Save clip**, or **Quit Clipify**.
 
-Clipify does not install virtual audio devices. SteelSeries Sonar outputs can be selected as sources only while those Windows endpoints are available. Sending the stream mix to a virtual microphone requires a separately installed virtual audio cable.
+Quitting clears the unsaved replay buffer. Save any moment you want to keep first. If capture is interrupted, Clipify attempts to reconnect. The buffer may need to refill.
 
-## Build on Windows
+## Updates
 
-Install Node.js, Rust, and the Visual Studio C++ Build Tools with a Windows SDK. Then run:
+Clipify 2.x users need to download the Native installer once. In Native, open **Settings → System → Updates**. By default the app checks GitHub at startup and every six hours. A newer stable release adds an **Update** button in the header. Download it inside Clipify, save any unsaved replay, then choose **Install and restart**. Windows may ask for administrator approval.
+
+Native verifies a detached signature over the version and MSI before installation. If installation fails, check the update.log and native.log files in the Clipify Native folder under Local AppData.
+
+## Troubleshooting
+
+- If the shortcut is already taken, choose a different combination in **Hotkeys**.
+- If the tray icon is hidden, check the Windows notification area overflow.
+- Settings and the diagnostic log are stored in `%LOCALAPPDATA%\Clipify Native`. Review `native.log` for personal paths before sharing it with a bug report.
+
+## Build and test
+
+Use the Windows x64 Rust MSVC toolchain with Visual Studio C++ Build Tools and the Windows SDK. Set the RC environment variable to the path of rc.exe for a nonstandard SDK installation.
 
 ```powershell
-npm ci
-npm run typecheck
-npm test
-npm run tauri build -- --bundles msi
+cargo build --locked --release
+cargo test --locked --release --bin clipify-native
+cargo test --locked --release --bin clipify-native --features headless-sim automatic_restart
 ```
 
-The MSI is produced under `src-tauri/target/release/bundle/msi/`. Clipify saves recordings to your Videos folder by default. Change the folder, hotkeys, audio tracks, and recording preset in Settings.
+The executable is written to `target/release/clipify-native.exe`. The simulation checks recording recovery without capturing the desktop. Some hardware and file tests are ignored by default.
 
-## Project origin and license
+## Credits and licensing
 
-Clipify is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The original copyright notice remains in [LICENSE](LICENSE). This repository is an independent continuation of that MIT-licensed project, not an official SteelSeries product.
-
-Clipify checks GitHub Releases at startup and once a day, and shows a notice when a newer version is available. You can also check from Settings. Download and install newer MSI releases manually; signed automatic installation is not published yet.
+Clipify Native continues Clipify, which is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine and icon are adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Lato Regular and Bold are distributed under the [SIL Open Font License](assets/fonts/OFL.txt).

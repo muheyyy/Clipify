@@ -1,6 +1,16 @@
 # Changelog
 
-## 2.4.8 (local test build)
+## 3.0.1 — Clipify Native
+
+Clipify now runs as a native Rust app on Windows x64.
+
+- Replay capture with separate audio tracks, a timeline editor and five themes.
+- A tray menu, customizable save shortcut and adjustable clip confirmation sound.
+- In-app update checks and signature verification for future updates.
+- Fixed a watchdog bug that could clear a healthy replay buffer every ten seconds. Brief display resets no longer trigger an immediate interruption alert.
+- Release GPU encoder sessions when rebuilding capture after a display change.
+
+## 2.4.8
 
 - Ask Windows Graphics Capture to hide its yellow recording border when permitted by Windows screenshot-border settings.
 
@@ -47,3 +57,4 @@
 ## Earlier work
 
 Clipify began as a continuation of [ClipFlow](https://github.com/jaimitus/ClipFlow). Its original license and copyright notice are retained in [LICENSE](LICENSE).
+
