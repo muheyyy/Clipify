@@ -385,7 +385,7 @@ impl App {
                             "mic sonar mix mikrofon audio stream",
                             "shortcut keys speichern",
                             "folder path ordner spiel",
-                            "logs tray version diagnose updates github aktualisierung",
+                            "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert",
                             "color theme design farbe vorschau"
                         ][i]
                     )
@@ -399,6 +399,7 @@ impl App {
                     if b.clicked() {
                         self.section = i;
                     }
+                    if self.section==i {self.p.visit(i);}
                     let active = self.section == i;
                     if active || b.hovered() {
                         ui.painter().rect_filled(
@@ -410,6 +411,9 @@ impl App {
                                 tone(ui, 0x111111, 0xdfe4ed)
                             },
                         );
+                    }
+                    if self.p.setup_pending & (1u8 << i) != 0{
+                        ui.painter().circle_filled(r.right_center()-vec2(14.,0.),4.,rgb(0xff485c));
                     }
                     let c = if active {
                         ui.visuals().strong_text_color()
@@ -530,7 +534,24 @@ if crate::art::button(ui,crate::art::Icon::Reset,"",t("Restore Ctrl + Shift + F8
 5=>{caption(ui,t("Clip library","Bibliothek"));group(ui,|ui|{
 row(ui,t("Clip folder","Speicherort"),t("Choose where new clips are saved.","Speicherort für neue Clips."),360.,|ui|{ui.add(TextEdit::singleline(&mut self.path).desired_width(ui.available_width()-106.));if ui.button(t("Apply","Übernehmen")).clicked(){let p=PathBuf::from(self.path.trim());if p.is_absolute()&&fs::create_dir_all(&p).is_ok(){c.output_dir=p;}else{self.notice=t("Invalid folder","Ungültiger Ordner").into()}}});
 row(ui,t("Group by active app","Nach App sortieren"),t("Save clips in a subfolder for each app.","Für jede App einen Unterordner anlegen."),40.,|ui|switch(ui,&mut self.p.group));});},
-6=>{caption(ui,"Updates");
+6=>{
+caption(ui,t("Startup","Autostart"));
+group(ui,|ui|{
+row(ui,t("Start with Windows","Mit Windows starten"),t("Launch Clipify when you sign in.","Clipify bei der Anmeldung starten."),40.,|ui|{
+    let mut enabled=self.login_start;
+    switch(ui,&mut enabled);
+    if enabled!=self.login_start{
+        match startup::set(enabled){
+            Ok(())=>self.login_start=enabled,
+            Err(e)=>self.notice=e.to_string(),
+        }
+    }
+});
+row(ui,t("Start minimized to tray","Im Infobereich starten"),t("Hide the window at sign-in. Manual launches still open normally.","Nur bei der Windows-Anmeldung minimiert starten."),40.,|ui|{
+    ui.add_enabled_ui(self.login_start,|ui|switch(ui,&mut self.p.start_minimized));
+});
+});
+caption(ui,"Updates");
 group(ui,|ui|{
 row(ui,t("Automatic update checks","Automatische Update-Suche"),t("Check GitHub at startup and every six hours.","Beim Start und alle sechs Stunden auf GitHub prüfen."),40.,|ui|switch(ui,&mut self.p.auto_updates));
 if self.updates.ui(ui,de){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}

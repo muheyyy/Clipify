@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.4 — Windows startup and first-run settings
+
+- Added optional Windows sign-in startup and a minimized-to-tray option under System.
+- Fresh installs enable recording on launch, close to tray and automatic update checks. Existing preferences are preserved.
+- Red dots mark Capture, Quality and Audio tracks until each section is visited.
+- Fixed the Folder button opening Documents instead of the configured clip library.
+
 ## 3.0.3 — Tray and clip deletion fixes
 
 - Handle tray clicks delivered directly by Windows, including keyboard activation and double-clicks.

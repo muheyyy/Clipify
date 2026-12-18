@@ -2,6 +2,7 @@
 mod art;
 mod feedback;
 mod gallery;
+mod startup;
 mod themes;
 mod updates;
 use art::Icon;
@@ -35,13 +36,38 @@ fn log(s: &str) {
         let _ = writeln!(f, "{} {s}", chrono::Local::now());
     }
 }
-fn open(p: impl AsRef<std::ffi::OsStr>) {
-    let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
+fn folder_path(p: &std::path::Path) -> std::io::Result<PathBuf> {
+    if !p.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid folder path",
+        ));
+    }
+    let path: PathBuf = p.components().collect();
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+fn open_folder(p: &std::path::Path) -> Result<(), String> {
+    let path = folder_path(p).map_err(|e| e.to_string())?;
+    let explorer = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows folder")?)
+        .join("explorer.exe");
+    std::process::Command::new(explorer)
+        .arg(&path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{} ({})", e, path.display()))
+}
+fn open(p: impl AsRef<std::path::Path>) {
+    if let Err(e) = open_folder(p.as_ref()) {
+        log(&e);
+    }
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Pref {
     auto_updates: bool,
+    start_minimized: bool,
+    setup_pending: u8,
     save_volume: u8,
     icons: HashMap<String, usize>,
     cfg: RecorderConfig,
@@ -74,6 +100,19 @@ fn track(name: String, source: TrackSource) -> TrackSpec {
         monitor_volume: 100,
     }
 }
+impl Pref {
+    fn first_install(&mut self) {
+        self.auto = true;
+        self.tray = true;
+        self.auto_updates = true;
+        self.setup_pending = 0b1110;
+    }
+    fn visit(&mut self, section: usize) {
+        if (1..=3).contains(&section) {
+            self.setup_pending &= !(1 << section);
+        }
+    }
+}
 impl Default for Pref {
     fn default() -> Self {
         let mut cfg = RecorderConfig::default();
@@ -85,6 +124,8 @@ impl Default for Pref {
         Self {
             cfg,
             auto_updates: true,
+            start_minimized: false,
+            setup_pending: 0,
             save_volume: 65,
             de: false,
             auto: false,
@@ -325,6 +366,8 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     }
 }
 struct App {
+    login_start: bool,
+    hide_at_login: Option<Instant>,
     updates: updates::Updates,
     pending_delete: Option<ClipMetadata>,
     deleting: HashSet<String>,
@@ -384,7 +427,12 @@ fn main() -> eframe::Result {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
-            if !home().join("settings.json").exists() {
+            let first_run = home()
+                .join("settings.json")
+                .try_exists()
+                .is_ok_and(|exists| !exists);
+            if first_run {
+                p.first_install();
                 if let Some(legacy) = std::env::var_os("APPDATA")
                     .and_then(|root| {
                         fs::read(PathBuf::from(root).join("Clipify/settings.json")).ok()
@@ -400,7 +448,7 @@ fn main() -> eframe::Result {
                 p.theme = themes::Theme::Light;
                 p.light = false;
             }
-            if p.key <= 12 || p.cfg.target_fps > 120 {
+            if first_run || p.key <= 12 || p.cfg.target_fps > 120 {
                 if p.key <= 12 {
                     p.key = 0x600 + 0x6f + p.key.max(1);
                 }
@@ -429,7 +477,12 @@ fn main() -> eframe::Result {
             );
             let _ = key.send((p.key, p.group, p.de));
             let start = p.auto || std::env::args_os().any(|a| a == "--start-recording");
+            let minimized =
+                p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
             let mut a = App {
+                section: if p.setup_pending != 0 { 0 } else { 2 },
+                login_start: startup::enabled(),
+                hide_at_login: minimized.then(Instant::now),
                 updates: Default::default(),
                 pending_delete: None,
                 deleting: Default::default(),
@@ -440,7 +493,7 @@ fn main() -> eframe::Result {
                 p,
                 editor: None,
                 settings: std::env::args_os().any(|arg| arg == "--settings"),
-                section: 2,
+
                 query: String::new(),
                 filter: String::new(),
                 stars: false,
@@ -795,7 +848,9 @@ impl App {
                 )
                 .clicked()
                 {
-                    open(&self.p.cfg.output_dir)
+                    if let Err(e) = open_folder(&self.p.cfg.output_dir) {
+                        self.notice = e;
+                    }
                 }
                 if art::button(ui, Icon::Reset, "", t("Refresh", "Aktualisieren"), false).clicked()
                 {
@@ -924,6 +979,15 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
         }
+        if let Some(since) = self.hide_at_login {
+            if self.key.available() {
+                self.hide_at_login = None;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else if since.elapsed() >= Duration::from_secs(3) {
+                self.hide_at_login = None;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
         self.updates.poll(self.p.auto_updates);
         let old = self.p.clone();
         if let Some(key) = shell::take_key() {
@@ -938,6 +1002,7 @@ impl eframe::App for App {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Tray(action) => {
+                    self.hide_at_login = None;
                     if action == 4 {
                         self.quit = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1277,4 +1342,38 @@ fn short_display_changes_are_silent() {
     assert!(!r.needs_alert(t + Duration::from_secs(9), false, true));
     assert!(r.needs_alert(t + Duration::from_secs(12), false, true));
     assert!(r.needs_alert(t, true, false));
+}
+
+#[test]
+fn first_run_and_existing_settings() {
+    let old: Pref =
+        serde_json::from_str(r#"{"auto":false,"tray":false,"auto_updates":false}"#).unwrap();
+    assert!(!old.auto && !old.tray && !old.auto_updates && old.setup_pending == 0);
+    let mut new = Pref::default();
+    new.first_install();
+    assert!(new.auto && new.tray && new.auto_updates);
+    assert_eq!(new.setup_pending, 14);
+    new.visit(0);
+    new.visit(2);
+    let mut restored: Pref = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
+    assert_eq!(restored.setup_pending, 10);
+    restored.visit(1);
+    restored.visit(3);
+    assert_eq!(restored.setup_pending, 0);
+}
+#[test]
+fn mixed_folder_path() {
+    let root = std::env::temp_dir().join(format!("Clipify-folder-{}", std::process::id()));
+    let path = folder_path(&root.join("Videos/Clipify Native")).unwrap();
+    assert!(path.is_dir());
+    assert!(!path.to_string_lossy().contains('/'));
+    fs::remove_dir(&path).unwrap();
+    fs::remove_dir(root.join("Videos")).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+#[test]
+#[ignore = "Opens the configured clip directory in Windows Explorer"]
+fn folder_button() {
+    let p: Pref = serde_json::from_slice(&fs::read(home().join("settings.json")).unwrap()).unwrap();
+    open_folder(&p.cfg.output_dir).unwrap();
 }
