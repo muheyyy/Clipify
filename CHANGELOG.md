@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.2 — Lower memory use
+
+- Release Direct3D frame references after conversion and clean up graphics resources when restarting capture.
+- Copy encoded video directly into the replay buffer without an intermediate allocation.
+- Keep only visible thumbnail textures and the latest pending editor frame.
+- Preserve decoded audio samples in pages and skip silent pages. Closing the editor cancels pending audio decoding.
+- View total and replay RAM under Settings → System. Recording presets and replay duration are unchanged.
+
 ## 3.0.1 — Clipify Native
 
 Clipify now runs as a native Rust app on Windows x64.

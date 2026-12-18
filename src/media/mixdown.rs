@@ -80,7 +80,63 @@ pub fn track_count(path: &Path) -> RResult<usize> {
 }
 
 pub fn decode_track(path: &Path, index: usize) -> RResult<Vec<u8>> {
-    imp::decode_track(path, index)
+    let mut pcm = Vec::new();
+    imp::decode_blocks(path, index, |at, samples| {
+        let end = at + samples.len();
+        if pcm.len() < end { pcm.resize(end, 0); }
+        pcm[at..end].copy_from_slice(samples);
+        true
+    })?;
+    Ok(wav_bytes(&pcm))
+}
+
+/// Editor playback uses lossless pages. Silent gaps need no sample storage.
+#[derive(Default)]
+pub struct PreviewAudio {
+    pages: Vec<Option<Box<[i16; 4096]>>>,
+}
+impl PreviewAudio {
+    fn write(&mut self, mut at: usize, mut samples: &[i16]) {
+        while !samples.is_empty() {
+            let (page, offset) = (at / 4096, at % 4096);
+            let n = samples.len().min(4096 - offset);
+            if self.pages.len() <= page { self.pages.resize_with(page + 1, || None); }
+            let slot = &mut self.pages[page];
+            if slot.is_some() || samples[..n].iter().any(|&v| v != 0) {
+                slot.get_or_insert_with(|| Box::new([0; 4096]))[offset..offset+n]
+                    .copy_from_slice(&samples[..n]);
+            }
+            at += n;
+            samples = &samples[n..];
+        }
+    }
+    pub fn sample(&self, index: usize) -> i16 {
+        self.pages.get(index / 4096).and_then(Option::as_ref)
+            .map_or(0, |p| p[index % 4096])
+    }
+}
+pub fn preview_audio(path: &Path, index: usize, cancelled: &std::sync::atomic::AtomicBool) -> RResult<PreviewAudio> {
+    let mut audio = PreviewAudio::default();
+    imp::decode_blocks(path, index, |at, samples| {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return false; }
+        audio.write(at, samples);
+        true
+    })?;
+    Ok(audio)
+}
+
+#[test]
+fn preview_preserves_sample_offsets() {
+    let mut a = PreviewAudio::default();
+    a.write(0, &[0; 8192]);
+    assert!(a.pages.iter().all(Option::is_none));
+    a.write(4095, &[i16::MIN, 1234, i16::MAX]);
+    assert_eq!(a.sample(4095), i16::MIN);
+    assert_eq!(a.sample(4096), 1234);
+    assert_eq!(a.sample(4097), i16::MAX);
+    a.write(4096, &[0]);
+    assert_eq!(a.sample(4096), 0);
+    assert_eq!(a.sample(99000), 0);
 }
 
 /// Re-encode settings for size-limited exports.
@@ -338,7 +394,7 @@ mod imp {
         }
     }
 
-    pub(super) fn decode_track(path: &Path, index: usize) -> RResult<Vec<u8>> {
+    pub(super) fn decode_blocks(path: &Path, index: usize, mut block: impl FnMut(usize, &[i16]) -> bool) -> RResult<()> {
         let _mf = Mf::enter()?;
         unsafe {
             let reader = open_reader(path)?;
@@ -356,7 +412,6 @@ mod imp {
 
             // Place every decoded block at its timestamp so the WAV lines up
             // with the video's t = 0 (and gaps stay gaps).
-            let mut pcm: Vec<i16> = Vec::new();
             let mut next: Option<i64> = None;
             while let Some((_, ts, sample)) = read(&reader, stream)? {
                 let Some(sample) = sample else { continue };
@@ -364,16 +419,9 @@ mod imp {
                 let frame = place(next, hns_to_frame(ts).max(0));
                 next = Some(frame + (data.len() / 2) as i64);
                 let at = (frame * 2) as usize;
-                if at > pcm.len() {
-                    pcm.resize(at, 0);
-                }
-                let end = at + data.len();
-                if end > pcm.len() {
-                    pcm.resize(end, 0);
-                }
-                pcm[at..end].copy_from_slice(&data);
+                if !block(at, &data) { break; }
             }
-            Ok(wav_bytes(&pcm))
+            Ok(())
         }
     }
 
@@ -626,8 +674,9 @@ mod imp {
         Ok(2)
     }
 
-    pub(super) fn decode_track(_path: &Path, _index: usize) -> RResult<Vec<u8>> {
-        Ok(wav_bytes(&vec![0i16; RATE as usize * 2]))
+    pub(super) fn decode_blocks(_path: &Path, _index: usize, mut block: impl FnMut(usize, &[i16]) -> bool) -> RResult<()> {
+        block(0, &vec![0i16; RATE as usize * 2]);
+        Ok(())
     }
 
     pub(super) fn video_info(_path: &Path) -> RResult<(u32, u32, u32, f32)> {
@@ -711,4 +760,20 @@ mod tests {
         assert!((mix[0] - 200.0 / 32768.0).abs() < 1e-6);
         assert_eq!(mix[2], 0.0);
     }
+}
+
+#[test]
+#[ignore = "Reads a local recording from CLIPIFY_SAMPLE"]
+fn preview_is_lossless() {
+    let path=std::path::PathBuf::from(std::env::var_os("CLIPIFY_SAMPLE").unwrap());
+    let tracks=track_count(&path).unwrap();
+    assert!(tracks > 0);
+    for index in 0..tracks {
+        let wav=decode_track(&path,index).unwrap();
+        let audio=preview_audio(&path,index,&std::sync::atomic::AtomicBool::new(false)).unwrap();
+        for (i,pair) in wav[44..].chunks_exact(2).enumerate() {
+            assert_eq!(audio.sample(i),i16::from_le_bytes([pair[0],pair[1]]));
+        }
+    }
+    println!("Verified {tracks} tracks");
 }

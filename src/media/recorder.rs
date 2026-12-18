@@ -971,6 +971,15 @@ mod win {
                 let monitor = output.GetDesc()?.Monitor;
                 let interop: IGraphicsCaptureItemInterop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
                 let item: GraphicsCaptureItem = interop.CreateForMonitor(monitor)?;
+                // Free-threaded capture can still dispatch a final callback after
+                // Close and CoUninitialize. Keep the module, not the session, alive.
+                static PIN: std::sync::Once = std::sync::Once::new();
+                PIN.call_once(|| {
+                    use windows::Win32::System::LibraryLoader::*;
+                    let mut module = Default::default();
+                    let _ = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN,
+                        windows::core::w!("GraphicsCapture.dll"), &mut module);
+                });
                 let size = item.Size()?;
                 let dxgi: IDXGIDevice = device.cast()?;
                 let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?;
@@ -1093,6 +1102,20 @@ mod win {
         pub src_height: u32,
     }
 
+    // Finish GPU work before releasing the duplication and WGC surfaces.
+    impl Drop for GraphicsStack {
+        fn drop(&mut self) {
+            unsafe {
+                self.context.ClearState();
+                self.context.Flush();
+            }
+            drop(self.duplication.take());
+            if let Some(wgc) = self.wgc.take() {
+                let _ = wgc._session.Close();
+                let _ = wgc.pool.Close();
+            }
+        }
+    }
     impl GraphicsStack {
         pub fn create(monitor_index: u32) -> RResult<Self> {
             unsafe {
@@ -1351,20 +1374,22 @@ mod win {
                 let in_view =
                     in_view.ok_or_else(|| RecorderError::Other("no vp input view".into()))?;
 
-                let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                     Enable: TRUE,
                     OutputIndex: 0,
                     InputFrameOrField: 0,
                     PastFrames: 0,
                     FutureFrames: 0,
-                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view.clone())),
+                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
                     ..Default::default()
                 };
 
                 let next = (self.current + 1) % self.nv12.len();
                 let result =
                     self.vcontext
-                        .VideoProcessorBlt(&self.processor, &self.out_views[next], 0, &[stream]);
+                        .VideoProcessorBlt(&self.processor, &self.out_views[next], 0, std::slice::from_ref(&stream));
+                // The ABI struct does not release its COM fields, even on failure.
+                std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
                 result.map_err(hr)?;
                 self.current = next;
                 Ok(())
@@ -1684,7 +1709,7 @@ mod win {
         }
 
         /// Drains every ready access unit into `sink`.
-        pub fn drain(&mut self, mut sink: impl FnMut(Vec<u8>, i64, i64, bool)) -> RResult<()> {
+        pub fn drain(&mut self, mut sink: impl FnMut(Arc<[u8]>, i64, i64, bool)) -> RResult<()> {
             unsafe {
                 if self.async_mode {
                     self.pump_events()?;
@@ -1707,7 +1732,10 @@ mod win {
                         pEvents: std::mem::ManuallyDrop::new(None),
                     }];
 
-                    match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                    let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                    let sample = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+                    std::mem::ManuallyDrop::drop(&mut out[0].pEvents);
+                    match result {
                         Ok(()) => {}
                         Err(e)
                             if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT
@@ -1722,7 +1750,7 @@ mod win {
                         Err(e) => return Err(hr(e)),
                     }
 
-                    let sample = match std::mem::ManuallyDrop::take(&mut out[0].pSample) {
+                    let sample = match sample {
                         Some(s) => s,
                         None => return Ok(()),
                     };
@@ -1741,7 +1769,7 @@ mod win {
                     buffer
                         .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
                         .map_err(hr)?;
-                    let payload = std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
+                    let payload = Arc::<[u8]>::from(std::slice::from_raw_parts(ptr, cur_len as usize));
                     let _ = buffer.Unlock();
 
                     sink(payload, pts, dur, keyframe);
@@ -1809,7 +1837,8 @@ mod win {
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+                // Discard pending output on teardown. No consumer remains to drain it.
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -2352,11 +2381,11 @@ mod win {
                         // Async MFTs may need their previous output consumed
                         // before they issue the next NeedInput event.
                         let ring = Arc::clone(&shared.ring);
-                        let mut on_video = |payload: Vec<u8>, pts, dur, key| {
+                        let mut on_video = |payload: Arc<[u8]>, pts, dur, key| {
                             last_output = Instant::now();
                             ring.lock().push(EncodedPacket {
                                 track: TrackKind::Video,
-                                data: Arc::from(payload.into_boxed_slice()),
+                                data: payload,
                                 pts_hns: pts,
                                 duration_hns: dur,
                                 keyframe: key,

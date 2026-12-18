@@ -537,6 +537,7 @@ if self.updates.ui(ui,de){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::
 });
 caption(ui,"Clipify Native");group(ui,|ui|{
 row(ui,t("Diagnostics","Diagnose"),&format!("{:.1} fps   ·   {} {}",self.stats.capture_fps,self.stats.dropped_frames,t("frames dropped","verworfene Bilder")),146.,|ui|{if ui.button(t("Open logs","Protokolle öffnen")).clicked(){open(home())}});
+row(ui,t("Memory usage","Arbeitsspeicher"),t("Total RAM includes the replay buffer.","Der Replay-Puffer ist im Gesamtwert enthalten."),230.,|ui|{ui.label(format!("{} MiB  ·  {} MiB {}",self.stats.process_rss_bytes>>20,self.stats.ring_bytes>>20,t("replay","Puffer")));});
 row(ui,t("Close to system tray","Im Infobereich behalten"),t("Keep recording when you close the window.","Beim Schließen weiter aufnehmen."),40.,|ui|switch(ui,&mut self.p.tray));});
 ui.add_space(10.);if ui.button(RichText::new(t("Quit Clipify Native","Clipify Native beenden")).color(tone(ui,0xff8585,0xb82b33))).clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}},
 _=>{caption(ui,t("Theme","Design"));themes::picker(ui,&mut self.p);group(ui,|ui|{

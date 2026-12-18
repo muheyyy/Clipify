@@ -912,16 +912,13 @@ mod imp {
                     dwStatus: 0,
                     pEvents: std::mem::ManuallyDrop::new(None),
                 }];
-                match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                std::mem::ManuallyDrop::drop(&mut out[0].pSample);
+                std::mem::ManuallyDrop::drop(&mut out[0].pEvents);
+                match result {
                     Ok(()) => {}
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
-                        let _ = std::mem::ManuallyDrop::take(&mut out[0].pSample);
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        let _ = std::mem::ManuallyDrop::take(&mut out[0].pSample);
-                        return Err(e);
-                    }
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
+                    Err(e) => return Err(e),
                 }
                 let t = out_sample.GetSampleTime().unwrap_or(pts_hns);
                 let d = out_sample.GetSampleDuration().unwrap_or(duration);
@@ -934,7 +931,7 @@ mod imp {
                 if !payload.is_empty() {
                     sink(payload, t, d);
                 }
-                let _ = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+
             }
         }
     }

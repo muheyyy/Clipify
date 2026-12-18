@@ -127,7 +127,7 @@ struct Clock {
 }
 struct Mix {
     clock: Arc<Mutex<Clock>>,
-    tracks: Vec<Vec<u8>>,
+    tracks: Vec<mixdown::PreviewAudio>,
 }
 impl Iterator for Mix {
     type Item = f32;
@@ -137,16 +137,13 @@ impl Iterator for Mix {
             c.playing = false;
             return Some(0.);
         }
-        let j = 44 + c.at * 2;
+        let j = c.at;
         c.at += 1;
         Some(
             self.tracks
                 .iter()
                 .zip(&c.gains)
-                .map(|(wav, g)| {
-                    wav.get(j..j + 2)
-                        .map_or(0., |b| i16::from_le_bytes([b[0], b[1]]) as f32 * g / 32768.)
-                })
+                .map(|(track, g)| track.sample(j) as f32 * g / 32768.)
                 .sum::<f32>()
                 .clamp(-1., 1.),
         )
@@ -167,8 +164,8 @@ impl Source for Mix {
     }
 }
 enum Msg {
-    Audio(Vec<Vec<u8>>),
-    Frame(ColorImage),
+    Audio(Vec<mixdown::PreviewAudio>),
+
     Error(String),
     Progress(f32),
     Ready(PathBuf, f32),
@@ -182,6 +179,8 @@ pub struct Editor {
     last: Instant,
     seek: Sender<f32>,
     frame: Option<TextureHandle>,
+    latest: Arc<Mutex<Option<ColorImage>>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     loading: bool,
@@ -299,18 +298,20 @@ impl Editor {
         }
         let (tx, rx) = channel();
         let (seek, requests) = channel::<f32>();
+        let latest = Arc::new(Mutex::new(None));
+        let output = latest.clone();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
         let path = PathBuf::from(&clip.path);
         let send = tx.clone();
-        #[cfg(not(feature="headless-sim"))]
+        #[cfg(not(feature = "headless-sim"))]
         thread::spawn(move || {
             let run = || -> Result<(), RecorderError> {
                 let mut reader = library::preview::Video::new(&path)?;
                 while let Ok(t) = requests.recv() {
                     let t = requests.try_iter().last().unwrap_or(t);
                     if let Some(img) = reader.frame(t)? {
-                        if send.send(Msg::Frame(img)).is_err() {
-                            break;
-                        }
+                        *output.lock() = Some(img);
                     }
                 }
                 Ok(())
@@ -324,7 +325,8 @@ impl Editor {
         thread::spawn(move || {
             let result = mixdown::track_count(&path).and_then(|n| {
                 (0..n)
-                    .map(|i| mixdown::decode_track(&path, i))
+                    .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+                    .map(|i| mixdown::preview_audio(&path, i, &stop))
                     .collect::<Result<Vec<_>, _>>()
             });
             match result {
@@ -353,6 +355,8 @@ impl Editor {
             rx,
             seek,
             frame: None,
+            latest,
+            cancelled,
             loading: true,
             share: false,
             size: 0,
@@ -399,19 +403,19 @@ impl Editor {
         let de = p.de;
         let t = |a, b| if de { b } else { a };
         let dur = self.clip.duration_seconds.max(0.01);
+        let newest = self.latest.lock().take();
+        if let Some(img) = newest {
+            if let Some(f) = &mut self.frame {
+                f.set(img, TextureOptions::LINEAR)
+            } else {
+                self.frame = Some(
+                    ui.ctx()
+                        .load_texture("preview", img, TextureOptions::LINEAR),
+                );
+            }
+        }
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Msg::Frame(img) => {
-                    if let Some(f) = &mut self.frame {
-                        f.set(img, TextureOptions::LINEAR)
-                    } else {
-                        self.frame = Some(ui.ctx().load_texture(
-                            "preview",
-                            img,
-                            TextureOptions::LINEAR,
-                        ))
-                    }
-                }
                 Msg::Audio(wavs) => {
                     self.loading = false;
                     let n = wavs.len();
@@ -994,6 +998,8 @@ impl Editor {
 }
 impl Drop for Editor {
     fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.persist();
     }
 }
@@ -1001,7 +1007,7 @@ impl Drop for Editor {
 #[cfg(test)]
 #[test]
 #[ignore = "Requires a local Native recording with audio in CLIPIFY_SAMPLE"]
-#[cfg(not(feature="headless-sim"))]
+#[cfg(not(feature = "headless-sim"))]
 fn playback_export() {
     let path = PathBuf::from(std::env::var_os("CLIPIFY_SAMPLE").unwrap());
     let raw = fs::read(&path).unwrap();
@@ -1048,6 +1054,8 @@ fn editor_interactions() {
         ..Default::default()
     }));
     let mut e = Editor {
+        latest: Default::default(),
+        cancelled: Default::default(),
         clip: ClipMetadata {
             duration_seconds: 6.,
             id: String::new(),

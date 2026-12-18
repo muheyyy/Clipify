@@ -196,6 +196,7 @@ fn retry_policy() {
 
 fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     let mut recovery = Recovery::default();
+    let mut next_report = Instant::now() + Duration::from_secs(30);
     let mut desired: Option<RecorderConfig> = None;
 
     let mut feedback_settings = None;
@@ -308,6 +309,18 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                 stats.state == EngineState::Buffering && stats.ring_frames > 0,
             );
         }
+        if stats.state == EngineState::Buffering && Instant::now() >= next_report {
+            log(&format!("capture {:.1} fps, {:.1}s buffered, {} MiB replay, {} MiB total, {} dropped, {} resets",
+                stats.capture_fps,stats.buffered_seconds,stats.ring_bytes>>20,stats.process_rss_bytes>>20,stats.dropped_frames,stats.device_resets));
+            next_report = Instant::now()
+                + Duration::from_secs(
+                    if stats.buffered_seconds < stats.buffer_seconds as f32 - 2.0 {
+                        60
+                    } else {
+                        600
+                    },
+                );
+        }
         let _ = tx.send(Event::Stats(stats));
     }
 }
@@ -415,14 +428,15 @@ fn main() -> eframe::Result {
                 window.hwnd.get(),
             );
             let _ = key.send((p.key, p.group, p.de));
+            let start = p.auto || std::env::args_os().any(|a| a == "--start-recording");
             let mut a = App {
                 updates: Default::default(),
                 pending_delete: None,
                 deleting: Default::default(),
                 caption_light: None,
                 path: p.cfg.output_dir.display().to_string(),
-                running: p.auto,
-                restart: p.auto.then(Instant::now),
+                running: start,
+                restart: start.then(Instant::now),
                 p,
                 editor: None,
                 settings: std::env::args_os().any(|arg| arg == "--settings"),
@@ -828,6 +842,7 @@ impl App {
             .floor()
             .max(1.) as usize;
         let w = ((ui.available_width() - gap * (cols - 1) as f32 - 8.) / cols as f32).floor();
+        let mut visible = HashSet::new();
         ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             for row in clips.chunks(cols) {
@@ -837,6 +852,7 @@ impl App {
                             ui.next_widget_position(),
                             vec2(w, w * 0.5625 + 84.),
                         )) {
+                            visible.insert(c.path.as_str());
                             if !self.images.contains_key(&c.path) {
                                 if let Some(png) = c
                                     .thumbnail
@@ -885,6 +901,8 @@ impl App {
                 });
             }
         });
+        self.images
+            .retain(|path, _| visible.contains(path.as_str()));
     }
 }
 impl eframe::App for App {
@@ -1104,6 +1122,9 @@ impl eframe::App for App {
                         self.gallery(ui)
                     }
                 });
+        }
+        if self.settings || self.editor.is_some() {
+            self.images.clear();
         }
         gallery::confirm(self, ctx);
         let json = |p: &Pref| serde_json::to_vec_pretty(p).unwrap();
