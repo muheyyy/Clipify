@@ -409,7 +409,10 @@ pub fn helper() -> bool {
 }
 #[test]
 fn release_versions() {
-    assert!(newer("3.1.0"));
+    let [major, minor, patch] = parts(VERSION).unwrap();
+    assert!(newer(&format!("{major}.{minor}.{}", patch + 1)));
+    assert!(newer(&format!("{major}.{}.0", minor + 1)));
+    assert!(!newer("3.0.7"));
     for v in [VERSION, "2.4.8", "3.0.0", "3.0.1-beta", "3.0.1/../", "03.1.1"] {
         assert!(!newer(v));
     }

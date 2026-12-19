@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.1.0 — Clip sounds
+
+- Choose and preview Sage, Phoenix, Waylay, Jett or Tejo under Capture.
+- Highlight System on first install until the startup options have been visited.
+
+Audio from Pixabay: [Level Up](https://pixabay.com/sound-effects/film-special-effects-level-up-289723/) and Universfield's [New Notification 07](https://pixabay.com/sound-effects/film-special-effects-new-notification-07-210334/), [New Notification 051](https://pixabay.com/sound-effects/technology-new-notification-051-494246/), [New Notification 017](https://pixabay.com/sound-effects/film-special-effects-new-notification-017-352293/).
+
+## 3.0.9 — Capture recovery
+
+- Fixed a lock inversion between display recovery and status updates.
+- An independent watchdog checks encoded video progress. After 30 seconds of stalled capture it restarts Clipify using Desktop Duplication. Repeated startup stalls open safe mode. A forced restart loses the unsaved replay and can interrupt an ongoing recording.
+
+## 3.0.8 — Custom clip confirmation sound
+
+- Put a short MP3 (up to 10 seconds and 2 MiB) at `%LOCALAPPDATA%\Clipify Native\clip-saved.mp3`. Preview and clip saves use the same volume control. Remove the file to restore the built-in chime.
+
 ## 3.0.7 — Larger editor preview
 
 - Move save and export actions into the title row and show trim times beside playback controls.

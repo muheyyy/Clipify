@@ -5,6 +5,7 @@ mod gallery;
 mod startup;
 mod themes;
 mod updates;
+mod watchdog;
 use art::Icon;
 mod drag;
 mod editor;
@@ -88,6 +89,7 @@ struct Pref {
     start_minimized: bool,
     setup_pending: u8,
     save_volume: u8,
+    save_sound: feedback::Sound,
     icons: HashMap<String, usize>,
     cfg: RecorderConfig,
     de: bool,
@@ -124,10 +126,10 @@ impl Pref {
         self.auto = true;
         self.tray = true;
         self.auto_updates = true;
-        self.setup_pending = 0b1110;
+        self.setup_pending = 0b0100_1110;
     }
     fn visit(&mut self, section: usize) {
-        if (1..=3).contains(&section) {
+        if matches!(section, 1..=3 | 6) {
             self.setup_pending &= !(1 << section);
         }
     }
@@ -146,6 +148,7 @@ impl Default for Pref {
             start_minimized: false,
             setup_pending: 0,
             save_volume: 65,
+            save_sound: feedback::Sound::LevelUp,
             de: false,
             auto: false,
             icons: Default::default(),
@@ -182,7 +185,7 @@ fn apply(c: &mut RecorderConfig, i: usize) {
 enum Job {
     #[cfg(all(test, feature = "headless-sim"))]
     Interrupt,
-    Feedback(u8, bool),
+    Feedback(u8, bool, feedback::Sound),
     Run(Option<RecorderConfig>),
     Record(bool),
     Save(Option<String>),
@@ -336,6 +339,8 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
 
     let mut feedback_settings = None;
     let e = CaptureEngine::new();
+    #[cfg(not(test))]
+    watchdog::spawn(e.progress_probe());
     let mut pending: Option<(Instant, RecorderConfig)> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(300)) {
@@ -368,13 +373,13 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                     )
                 });
             }
-            Ok(Job::Feedback(v, de)) => feedback_settings = Some((v, de)),
+            Ok(Job::Feedback(v, de, sound)) => feedback_settings = Some((v, de, sound)),
             Ok(Job::Save(game)) => {
                 e.set_output_subfolder(game);
                 let _ = tx.send(match e.flush_to_disk(None) {
                     Ok(c) => {
-                        if let Some((v, de)) = feedback_settings {
-                            feedback::show(v, de, false);
+                        if let Some((v, de, sound)) = feedback_settings {
+                            feedback::show(v, de, false, sound);
                         }
                         editor::remember(&c);
                         Event::Saved(c.file_name)
@@ -457,7 +462,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
             }
             if alert {
                 if recovery.interrupt() {
-                    if let Some((_, de)) = feedback_settings {
+                    if let Some((_, de, _)) = feedback_settings {
                         feedback::interrupted(de);
                     }
                     log(&format!(
@@ -546,6 +551,7 @@ fn main() -> eframe::Result {
     if updates::helper() {
         return Ok(());
     }
+    watchdog::wait_for_parent();
     if shell::existing() {
         return Ok(());
     }
@@ -607,7 +613,7 @@ fn main() -> eframe::Result {
             }
             let (tx, jobs) = channel();
             let (events, rx) = channel();
-            let _ = tx.send(Job::Feedback(p.save_volume, p.de));
+            let _ = tx.send(Job::Feedback(p.save_volume, p.de, p.save_sound));
             let out = events.clone();
             let worker_thread = thread::spawn(move || worker(jobs, out));
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -652,7 +658,7 @@ fn main() -> eframe::Result {
                 images: Default::default(),
                 devices: list_audio_devices(),
                 display_epoch: clipify_native::media::recorder::display_epoch(),
-                prefer_duplication: guard.interrupted == 1,
+                prefer_duplication: guard.interrupted == 1 || watchdog::restarted(),
                 monitors: if safe { Vec::new() } else { enumerate_monitors() },
                 tx,
                 events,
@@ -740,6 +746,7 @@ impl App {
         self.notice.clear();
         self.restart = self.running.then(Instant::now);
         if !self.running {
+            watchdog::enable(false);
             let _ = self.tx.send(Job::Run(None));
         }
     }
@@ -1399,8 +1406,8 @@ impl eframe::App for App {
             if let Err(err) = fs::write(home().join("settings.json"), json(&self.p)) {
                 self.notice = err.to_string()
             }
-            if old.save_volume != self.p.save_volume || old.de != self.p.de {
-                let _ = self.tx.send(Job::Feedback(self.p.save_volume, self.p.de));
+            if old.save_volume != self.p.save_volume || old.de != self.p.de || old.save_sound != self.p.save_sound {
+                let _ = self.tx.send(Job::Feedback(self.p.save_volume, self.p.de, self.p.save_sound));
             }
             if old.key != self.p.key || old.group != self.p.group || old.de != self.p.de {
                 let _ = self.key.send((self.p.key, self.p.group, self.p.de));
@@ -1434,12 +1441,14 @@ impl App {
             for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {
                 a.volume = g;
             }
+            watchdog::enable(true);
             let _ = self.tx.send(Job::Run(Some(cfg)));
             self.stats.state = EngineState::Starting;
     }
 }
 impl Drop for App {
     fn drop(&mut self) {
+        watchdog::enable(false);
         let _ = self.tx.send(Job::Quit);
         if let Some(worker) = self.worker_thread.take() { let _ = worker.join(); }
     }
@@ -1592,13 +1601,18 @@ fn first_run_and_existing_settings() {
     let mut new = Pref::default();
     new.first_install();
     assert!(new.auto && new.tray && new.auto_updates);
-    assert_eq!(new.setup_pending, 14);
+    assert_eq!(new.setup_pending, 78);
+    assert_eq!(old.save_sound, feedback::Sound::LevelUp);
+    new.save_sound = feedback::Sound::Notification051;
     new.visit(0);
     new.visit(2);
     let mut restored: Pref = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
-    assert_eq!(restored.setup_pending, 10);
+    assert_eq!(restored.setup_pending, 74);
+    assert_eq!(restored.save_sound, feedback::Sound::Notification051);
     restored.visit(1);
     restored.visit(3);
+    assert_eq!(restored.setup_pending, 1 << 6);
+    restored.visit(6);
     assert_eq!(restored.setup_pending, 0);
 }
 #[test]

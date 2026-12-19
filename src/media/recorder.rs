@@ -483,6 +483,7 @@ struct SharedState {
     dropped_frames: AtomicU64,
     device_resets: AtomicU32,
     frames_encoded: AtomicU64,
+    video_packets: AtomicU64,
     encode_ns_total: AtomicU64,
     submit_ns_total: AtomicU64,
     started_at: Mutex<Option<Instant>>,
@@ -498,6 +499,26 @@ struct SharedState {
     ring: Arc<Mutex<RollingRingBuffer>>,
 }
 
+#[test]
+fn recovery_releases_error_lock_before_waiting_for_state() {
+    let engine = CaptureEngine::new();
+    let probe = engine.progress_probe();
+    let shared = engine.shared.clone();
+    let state = engine.shared.state.read();
+    let worker = std::thread::spawn(move || shared.recover("test stall"));
+    let start = std::time::Instant::now();
+    while engine.shared.last_error.try_read().is_none_or(|e| e.as_deref() != Some("test stall")) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::yield_now();
+    }
+    let ring = engine.shared.ring.lock();
+    assert_eq!(probe(), (0, false));
+    drop(ring);
+    drop(state);
+    worker.join().unwrap();
+    assert_eq!(engine.stats().state, EngineState::Recovering);
+}
+
 impl SharedState {
     fn new(cfg: &RecorderConfig) -> Self {
         Self {
@@ -510,6 +531,7 @@ impl SharedState {
             dropped_frames: AtomicU64::new(0),
             device_resets: AtomicU32::new(0),
             frames_encoded: AtomicU64::new(0),
+            video_packets: AtomicU64::new(0),
             encode_ns_total: AtomicU64::new(0),
             submit_ns_total: AtomicU64::new(0),
             started_at: Mutex::new(None),
@@ -540,10 +562,9 @@ impl SharedState {
 
     fn recover(&self, msg: impl Into<String>) {
         let msg = msg.into();
-        let mut last = self.last_error.write();
-        if last.as_deref() != Some(msg.as_str()) {
+        let previous = self.last_error.write().replace(msg.clone());
+        if previous.as_deref() != Some(msg.as_str()) {
             log::warn!("[clipify::recorder] recovering: {msg}");
-            *last = Some(msg);
         }
         self.set_state(EngineState::Recovering);
     }
@@ -658,16 +679,27 @@ impl CaptureEngine {
         self.shared.running.load(Ordering::Acquire)
     }
 
+    /// Independent of all recorder locks, including during driver teardown.
+    pub fn progress_probe(&self) -> impl Fn() -> (u64, bool) + Send + 'static {
+        let shared = self.shared.clone();
+        move || (shared.video_packets.load(Ordering::Relaxed), shared.privacy_gate.load(Ordering::Acquire))
+    }
+
     pub fn stats(&self) -> EngineStats {
         let cfg = self.config.read().clone();
-        let ring = self.shared.ring.lock();
+        let (buffered_seconds, ring_bytes, ring_frames) = {
+            let ring = self.shared.ring.lock();
+            (ring.span_seconds(), ring.bytes() as u64, ring.video_frames() as u32)
+        };
+        let state = *self.shared.state.read();
+        let last_error = self.shared.last_error.read().clone();
         let frames = self.shared.frames_encoded.load(Ordering::Relaxed).max(1);
         let (w, h) = *self.shared.dimensions.read();
         let track_health = self.track_health.lock().clone();
         let track_error = track_health.iter().find_map(|h| h.error.lock().clone());
 
         EngineStats {
-            state: *self.shared.state.read(),
+            state,
             encoder: self.shared.encoder.read().clone(),
             width: w,
             height: h,
@@ -675,9 +707,9 @@ impl CaptureEngine {
             bitrate_kbps: cfg.bitrate_kbps,
             capture_fps: *self.shared.capture_fps.read(),
             buffer_seconds: cfg.buffer_seconds,
-            buffered_seconds: ring.span_seconds(),
-            ring_bytes: ring.bytes() as u64,
-            ring_frames: ring.video_frames() as u32,
+            buffered_seconds,
+            ring_bytes,
+            ring_frames,
             process_rss_bytes: process_rss_bytes(),
             encode_ms_avg: (self.shared.encode_ns_total.load(Ordering::Relaxed) as f64
                 / frames as f64
@@ -711,7 +743,7 @@ impl CaptureEngine {
                 .lock()
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0),
-            last_error: self.shared.last_error.read().clone(),
+            last_error,
         }
     }
 
@@ -2775,6 +2807,7 @@ mod win {
                                 keyframe: key,
                                 generation,
                             });
+                            shared.video_packets.fetch_add(1, Ordering::Relaxed);
                         };
                         if let Err(e) = encoder.drain(&mut on_video) {
                             if frame_acquired {
@@ -3021,6 +3054,7 @@ mod sim {
             };
             shared.ring.lock().push(pkt);
             shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
+            shared.video_packets.fetch_add(1, Ordering::Relaxed);
             shared
                 .encode_ns_total
                 .fetch_add(1_400_000, Ordering::Relaxed);

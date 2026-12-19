@@ -479,7 +479,14 @@ group(ui,|ui|{
 row(ui,t("Save sound","Speicherton"),t("Set to 0% for a visual notification only.","Bei 0 % erscheint nur die Einblendung."),264.,|ui|{
 ui.spacing_mut().slider_width=96.;
 themes::volume_slider(ui,Slider::new(&mut self.p.save_volume,0..=100).suffix(" %"));
-if ui.button(t("Preview","Vorschau")).clicked(){feedback::show(self.p.save_volume,de,true);}
+if ui.button(t("Preview","Vorschau")).clicked(){feedback::show(self.p.save_volume,de,true,self.p.save_sound);}
+});
+row(ui,t("Sound effect","Toneffekt"),t("Plays when a clip is saved.","Wird beim Speichern eines Clips abgespielt."),264.,|ui|{
+    ComboBox::from_id_salt("save_sound").width(ui.available_width()).selected_text(self.p.save_sound.label()).show_ui(ui,|ui|{
+        for sound in feedback::Sound::ALL {
+            ui.selectable_value(&mut self.p.save_sound,sound,sound.label());
+        }
+    });
 });
 });},
 2=>{caption(ui,t("Recording profile","Aufnahmeprofil"));group(ui,|ui|{

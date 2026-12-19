@@ -34,11 +34,105 @@ fn wave(volume: u8) -> Vec<u8> {
     wav
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Sound {
+    Classic,
+    LevelUp,
+    Notification07,
+    Notification051,
+    Notification017,
+}
+
+impl Sound {
+    pub const ALL: [Self; 5] = [
+        Self::Classic,
+        Self::LevelUp,
+        Self::Notification07,
+        Self::Notification051,
+        Self::Notification017,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Sage",
+            Self::LevelUp => "Phoenix",
+            Self::Notification07 => "Waylay",
+            Self::Notification051 => "Jett",
+            Self::Notification017 => "Tejo",
+        }
+    }
+    fn render(self, volume: u8) -> Option<Vec<u8>> {
+        let data: &'static [u8] = match self {
+            Self::Classic => return Some(wave(volume)),
+            Self::LevelUp => include_bytes!("../assets/sounds/level-up-289723.mp3"),
+            Self::Notification07 => {
+                include_bytes!("../assets/sounds/universfield-new-notification-07-210334.mp3")
+            }
+            Self::Notification051 => {
+                include_bytes!("../assets/sounds/universfield-new-notification-051-494246.mp3")
+            }
+            Self::Notification017 => {
+                include_bytes!("../assets/sounds/universfield-new-notification-017-352293.mp3")
+            }
+        };
+        mp3_wave(data, volume)
+    }
+}
+
+fn mp3_wave(data: &'static [u8], volume: u8) -> Option<Vec<u8>> {
+    use rodio::Source;
+    let decoder = rodio::Decoder::new_mp3(std::io::Cursor::new(data)).ok()?;
+    let channels = decoder.channels();
+    let rate = decoder.sample_rate();
+    if !(1..=2).contains(&channels) || !(8000..=48000).contains(&rate) {
+        return None;
+    }
+    let align = channels * 2;
+    let mut bytes = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0".to_vec();
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * u32::from(align)).to_le_bytes());
+    bytes.extend(align.to_le_bytes());
+    bytes.extend(b"\x10\0data\0\0\0\0");
+    let max_samples = rate as usize * channels as usize * 10;
+    for sample in decoder.take(max_samples + 1) {
+        let value = i32::from(sample) * i32::from(volume.min(100)) / 100;
+        bytes.extend((value as i16).to_le_bytes());
+    }
+    let size = bytes.len() as u32;
+    if size <= 44 || bytes.len() > 44 + max_samples * 2 {
+        return None;
+    }
+    bytes[4..8].copy_from_slice(&(size - 8).to_le_bytes());
+    bytes[40..44].copy_from_slice(&(size - 44).to_le_bytes());
+    Some(bytes)
+}
+
+#[test]
+fn five_clip_sounds() {
+    assert_eq!(Sound::ALL.map(Sound::label), ["Sage", "Phoenix", "Waylay", "Jett", "Tejo"]);
+    let mut unique = std::collections::HashSet::new();
+    for sound in Sound::ALL {
+        let full = sound.render(100).expect(sound.label());
+        assert!(full[44..].iter().any(|b| *b != 0));
+        let half = sound.render(50).unwrap();
+        for (a, b) in full[44..].chunks_exact(2).zip(half[44..].chunks_exact(2)) {
+            assert_eq!(
+                i16::from_le_bytes([a[0], a[1]]) / 2,
+                i16::from_le_bytes([b[0], b[1]])
+            );
+        }
+        assert!(sound.render(0).unwrap()[44..].iter().all(|x| *x == 0));
+        assert!(unique.insert(full));
+    }
+    assert_eq!(unique.len(), 5);
+    assert!(mp3_wave(b"invalid", 100).is_none());
+}
+
 static LATEST: AtomicUsize = AtomicUsize::new(0);
-pub fn show(volume: u8, de: bool, preview: bool) {
+pub fn show(volume: u8, de: bool, preview: bool, sound: Sound) {
     if volume > 0 {
         let _ = thread::Builder::new().spawn(move || {
-            let bytes = wave(volume);
+            let bytes = sound.render(volume).unwrap_or_else(|| wave(volume));
             // Synchronous playback keeps the buffer alive on this short-lived thread.
             unsafe {
                 let _ = PlaySoundW(
