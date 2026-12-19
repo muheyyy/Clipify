@@ -1320,7 +1320,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(10, 0))
                     .fill(self.p.theme.bar()),
             )
-            .exact_height(54.)
+            .exact_height(if self.editor.is_some() && !self.settings { 42. } else { 54. })
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(8.);
@@ -1373,7 +1373,9 @@ impl eframe::App for App {
             self.options(ctx)
         } else {
             CentralPanel::default()
-                .frame(Frame::central_panel(&ctx.style()).inner_margin(24))
+                .frame(Frame::central_panel(&ctx.style()).inner_margin(
+                    if self.editor.is_some() { Margin::symmetric(12, 8) } else { Margin::same(24) }
+                ))
                 .show(ctx, |ui| {
                     if let Some(e) = &mut self.editor {
                         if e.show(ui, &mut self.p) {

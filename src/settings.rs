@@ -478,7 +478,7 @@ caption(ui,t("Clip confirmation","Clip-Bestätigung"));
 group(ui,|ui|{
 row(ui,t("Save sound","Speicherton"),t("Set to 0% for a visual notification only.","Bei 0 % erscheint nur die Einblendung."),264.,|ui|{
 ui.spacing_mut().slider_width=96.;
-ui.add(Slider::new(&mut self.p.save_volume,0..=100).suffix(" %"));
+themes::volume_slider(ui,Slider::new(&mut self.p.save_volume,0..=100).suffix(" %"));
 if ui.button(t("Preview","Vorschau")).clicked(){feedback::show(self.p.save_volume,de,true);}
 });
 });},
@@ -516,7 +516,7 @@ if ui.add(TextEdit::singleline(&mut a.name).desired_width(w).margin(vec2(8.,6.))
 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
 if ui.button("×").on_hover_text(t("Remove track","Spur entfernen")).clicked(){remove=Some(i);}
 ui.label(format!("{} %",a.volume));
-ui.spacing_mut().slider_width=130.;ui.add(Slider::new(&mut a.volume,0..=200).show_value(false));});});
+ui.spacing_mut().slider_width=130.;themes::volume_slider(ui,Slider::new(&mut a.volume,0..=200).show_value(false));});});
 ui.add_space(5.);ui.add(Label::new(RichText::new(source).size(12.).color(muted(ui))).truncate()).on_hover_text(source);
 if mic {
     let health = self.stats.track_health.get(i).filter(|h| self.running && h.source == a.source);

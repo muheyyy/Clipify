@@ -45,6 +45,46 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = raised;
     }
 }
+fn volume_rail(theme: Theme) -> Color32 {
+    rgb(match theme {
+        Theme::Oled => 0x686872,
+        Theme::Midnight => 0x7183a5,
+        Theme::Aurora => 0x628e89,
+        Theme::Sunset => 0xa77b8d,
+        Theme::Light => 0x818899,
+    })
+}
+
+pub fn volume_slider(ui: &mut Ui, slider: Slider<'_>) -> Response {
+    // egui uses the inactive widget background for both the rail and thumb.
+    // Limit this contrast adjustment to the slider, leaving buttons untouched.
+    let style = ui.style().clone();
+    let rail = volume_rail(current(ui));
+    let thumb = if ui.visuals().dark_mode { Color32::WHITE } else { rgb(0x171b28) };
+    ui.spacing_mut().slider_rail_height = 6.;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = rail;
+    for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+        state.fg_stroke = Stroke::new(1.8_f32, thumb);
+    }
+    let response = ui.add(slider.trailing_fill(true));
+    ui.set_style(style);
+    response
+}
+
+#[test]
+fn volume_rails_contrast_with_all_panels() {
+    let luminance = |c: Color32| {
+        let [r,g,b,_] = Rgba::from(c).to_array();
+        0.2126*r + 0.7152*g + 0.0722*b
+    };
+    for theme in [Theme::Oled,Theme::Midnight,Theme::Aurora,Theme::Sunset,Theme::Light] {
+        let a = luminance(volume_rail(theme));
+        let b = luminance(theme.palette().1);
+        assert!((a.max(b)+0.05)/(a.min(b)+0.05) >= 3.);
+    }
+}
+
 pub fn current(ui: &Ui) -> Theme {
     ui.ctx()
         .data(|d| d.get_temp(Id::new("palette")).unwrap_or_default())

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.7 — Larger editor preview
+
+- Move save and export actions into the title row and show trim times beside playback controls.
+- Arrange audio tracks in two columns. Click Audio tracks to collapse the mixer and expand the video.
+- Give each track its own color-matched border and highlight the solo track.
+- Improve volume slider contrast in the editor and settings across all five themes.
+
 ## 3.0.6 — Display changes and startup recovery
 
 - Show a dismissible update window and a softly pulsing red indicator when a new release is available. Keep the app logo in the Windows title bar only.

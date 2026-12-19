@@ -399,6 +399,130 @@ impl Editor {
         self.clock.lock().playing = false
     }
 
+    fn actions(&mut self, ui: &mut Ui, p: &mut Pref, busy: bool) {
+        let t = |a,b| if p.de {b} else {a};
+        if art::button(
+            ui,
+            Icon::Scissors,
+            t("Save selection", "Auswahl speichern"),
+            t("Save trim points on original", "Schnittpunkte speichern"),
+            false,
+        )
+        .clicked()
+        {
+            self.dirty = true;
+            self.persist();
+            if !self.dirty {
+                self.saved = Some(Instant::now());
+            }
+        }
+        let export_button = ui
+            .add_enabled_ui(!busy && !self.loading, |ui| {
+                art::button(
+                    ui,
+                    Icon::Export,
+                    t("Export & share", "Exportieren & teilen"),
+                    t("Create temporary MP4", "Temporäre MP4 erstellen"),
+                    true,
+                )
+            })
+            .inner;
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::new("export_test"), export_button.rect.center()));
+        if export_button.clicked() {
+            self.pause();
+            self.share = true;
+            self.size = 0;
+            self.result = None;
+            self.persist();
+        }
+        let star = p.stars.contains(&self.clip.path);
+        if art::button(
+            ui,
+            Icon::Star,
+            "",
+            t("Toggle favorite", "Favorit umschalten"),
+            star,
+        )
+        .clicked()
+        {
+            if star {
+                p.stars.remove(&self.clip.path);
+            } else {
+                p.stars.insert(self.clip.path.clone());
+            }
+        }
+        if self.saved.is_some_and(|s| s.elapsed().as_secs() < 2) {
+            ui.colored_label(rgb(0x43d88b), t("Saved", "Gespeichert"));
+        }
+    }
+
+    fn track_row(&mut self, ui: &mut Ui, i: usize, de: bool) {
+        let t = |a,b| if de {b} else {a};
+        ui.push_id(i, |ui| {
+            let e = &mut self.edit;
+            let col = color(e.icons[i]);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 23.;
+                ui.spacing_mut().button_padding = vec2(5., 2.);
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.visuals_mut().selection.bg_fill = col;
+                ui.visuals_mut().slider_trailing_fill = true;
+
+                if icon(ui, e.icons[i])
+                    .on_hover_text(t("Change icon", "Symbol ändern"))
+                    .clicked()
+                {
+                    e.icons[i] = (e.icons[i] + 1) % 5;
+                    self.dirty = true;
+                }
+                let width = (ui.available_width() * 0.29).min(190.);
+                ui.add_sized(
+                    [width, 26.],
+                    Label::new(RichText::new(&e.names[i]).strong().color(col))
+                        .halign(Align::Min)
+                        .truncate(),
+                )
+                .on_hover_text(&e.names[i]);
+                self.dirty |= ui
+                    .toggle_value(&mut e.muted[i], "M")
+                    .on_hover_text(t("Mute", "Stumm"))
+                    .changed();
+                if ui
+                    .selectable_label(self.solo == Some(i), "S")
+                    .on_hover_text("Solo")
+                    .clicked()
+                {
+                    self.solo = (self.solo != Some(i)).then_some(i);
+                }
+                ui.spacing_mut().slider_width =
+                    (ui.available_width() - 92.).max(80.);
+                self.dirty |= themes::volume_slider(ui,
+                        Slider::new(&mut e.gains[i], 0.0..=2.)
+                            .step_by(0.01)
+                            .show_value(false),
+                    )
+                    .changed();
+                ui.monospace(format!("{:3.0} %", e.gains[i] * 100.));
+                if art::button(
+                    ui,
+                    Icon::Reset,
+                    "",
+                    t("Reset track", "Spur zurücksetzen"),
+                    false,
+                )
+                .clicked()
+                {
+                    e.gains[i] = 1.;
+                    e.muted[i] = false;
+                    self.solo = None;
+                    self.dirty = true;
+                }
+            });
+        });
+    }
+
     pub fn show(&mut self, ui: &mut Ui, p: &mut Pref) -> bool {
         let de = p.de;
         let t = |a, b| if de { b } else { a };
@@ -467,6 +591,10 @@ impl Editor {
         let mut close = false;
         let busy = self.progress.is_some();
         let muted = settings::muted(ui);
+        ui.spacing_mut().item_spacing = vec2(6., 4.);
+        ui.spacing_mut().interact_size.y = 24.;
+        ui.spacing_mut().button_padding = vec2(7., 3.);
+        let wide = ui.available_width() >= 1030.;
         ui.horizontal(|ui| {
             if art::button(
                 ui,
@@ -480,14 +608,15 @@ impl Editor {
             {
                 close = true
             }
-            let title_width = (ui.available_width() - 365.).clamp(125., 350.);
+            let title_width = (ui.available_width() - if wide { 730. } else { 550. }).clamp(100., 380.);
             ui.add_sized(
                 [title_width, 30.],
-                Label::new(RichText::new(&self.clip.title).size(16.).strong())
+                Label::new(RichText::new(&self.clip.title).size(14.).strong())
                     .halign(Align::Min)
                     .truncate(),
             )
-            .on_hover_text(&self.clip.title);
+            .on_hover_text(format!("{}\n{} × {} · {} fps · {:.1} MB",self.clip.title,
+                self.clip.width,self.clip.height,self.clip.fps,self.clip.size_bytes as f32/1e6));
             let (grip, drag) = ui.allocate_exact_size(vec2(22., 30.), Sense::drag());
             art::draw(ui, Icon::Grip, grip.center(), muted);
             if drag
@@ -503,22 +632,22 @@ impl Editor {
                     }
                 }
             }
-            ui.colored_label(
+            if wide { ui.colored_label(
                 muted,
                 format!(
-                    "{} × {}   ·   {} fps   ·   {:.1} MB",
-                    self.clip.width,
+                    "{}p  ·  {} fps  ·  {:.1} MB",
                     self.clip.height,
                     self.clip.fps,
                     self.clip.size_bytes as f32 / 1e6
                 ),
-            );
+            ); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if art::button(ui, Icon::Close, "", t("Close", "Schließen"), false).clicked()
                     && !busy
                 {
                     close = true
                 }
+                self.actions(ui, p, busy);
             });
         });
 
@@ -557,10 +686,17 @@ impl Editor {
             self.requested = at;
             let _ = self.seek.send(at.min((dur - 0.03).max(0.)));
         }
-        let height = (ui.available_height() - 246. - self.edit.names.len() as f32 * 36.).max(105.);
+        let mix_id = ui.make_persistent_id("compact_mixer");
+        let folded = ui.data(|d| d.get_temp::<bool>(mix_id).unwrap_or(false));
+        let tracks = self.edit.names.len().min(self.edit.gains.len()).min(self.edit.icons.len());
+        let rows = if folded { 0 } else { tracks.div_ceil(2) };
+        let mixer_height = if rows == 0 { 0. } else { 12. + rows as f32 * 34. };
+        let height = (ui.available_height() - 70. - mixer_height).max(100.);
         let (rect, click) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         ui.painter().rect_filled(rect, 8, Color32::BLACK);
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("preview_rect"), rect));
         if let Some(f) = &self.frame {
             let sz = f.size_vec2();
             let scale = (rect.width() / sz.x).min(rect.height() / sz.y);
@@ -610,11 +746,25 @@ impl Editor {
                 self.clock.lock().limit = samples(dur);
                 self.dirty = true
             }
-            ui.weak(format!(
-                "{}  {}",
-                t("Selection", "Auswahl"),
-                time(self.edit.end - self.edit.start)
-            ));
+            ui.weak(format!("{} – {}",time(self.edit.start),time(self.edit.end)))
+                .on_hover_text(format!("{}  {}",t("Selection", "Auswahl"),time(self.edit.end-self.edit.start)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tracks > 0 {
+                    let label = format!("{}  {}  {}", t("Audio tracks","Audiospuren"), tracks, if folded { "+" } else { "−" });
+                    let button = ui.button(label);
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| d.insert_temp(Id::new("mixer_button"),button.rect.center()));
+                    if button.clicked() {
+                        ui.data_mut(|d| d.insert_temp(mix_id,!folded));
+                    }
+                    if !folded && art::button(ui,Icon::Reset,"",t("Reset mix","Mix zurücksetzen"),false).clicked() {
+                        self.edit.gains.fill(1.);
+                        self.edit.muted.fill(false);
+                        self.solo = None;
+                        self.dirty = true;
+                    }
+                } else if !self.loading { ui.weak(t("No audio","Kein Ton")); }
+            });
         });
         if toggle && !self.share && !self.loading {
             let mut c = self.clock.lock();
@@ -628,7 +778,7 @@ impl Editor {
             c.playing = !c.playing;
         }
         let (bar, r) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click_and_drag());
+            ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click_and_drag());
 
         #[cfg(test)]
         ui.ctx()
@@ -654,7 +804,7 @@ impl Editor {
         }
         for v in [a, b] {
             ui.painter().rect_filled(
-                Rect::from_center_size(pos2(v, bar.center().y), vec2(9., 32.)),
+                Rect::from_center_size(pos2(v, bar.center().y), vec2(9., 25.)),
                 3,
                 accent,
             );
@@ -706,175 +856,34 @@ impl Editor {
 
             ui.ctx().request_repaint();
         }
-        ui.horizontal(|ui| {
-            ui.colored_label(muted, time(self.edit.start));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.colored_label(muted, time(self.edit.end));
-            });
-        });
-        let mixer_height = (ui.available_height() - 56.).max(40.);
-        Frame::new()
-            .fill(settings::surface(ui))
-            .stroke(settings::edge(ui))
-            .corner_radius(9)
-            .inner_margin(Margin::symmetric(14, 7))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.;
-                ScrollArea::vertical()
-                    .max_height((mixer_height - 16.).max(35.))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(t("Audio tracks", "Audiospuren"));
-                            if self.edit.names.is_empty() && !self.loading {
-                                ui.colored_label(muted, t("No audio", "Kein Ton"));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if art::button(
-                                    ui,
-                                    Icon::Reset,
-                                    "",
-                                    t("Reset mix", "Mix zurücksetzen"),
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    self.edit.gains.fill(1.);
-                                    self.edit.muted.fill(false);
-                                    self.solo = None;
-                                    self.dirty = true;
-                                }
-                            });
-                        });
-                        for i in 0..self
-                            .edit
-                            .names
-                            .len()
-                            .min(self.edit.gains.len())
-                            .min(self.edit.icons.len())
-                        {
-                            ui.push_id(i, |ui| {
-                                let e = &mut self.edit;
-                                let col = color(e.icons[i]);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().interact_size.y = 23.;
-                                    ui.spacing_mut().button_padding = vec2(8., 4.);
-                                    ui.visuals_mut().selection.bg_fill = col;
-                                    ui.visuals_mut().slider_trailing_fill = true;
-                                    ui.colored_label(muted, format!("{:02}", i + 1));
-                                    if icon(ui, e.icons[i])
-                                        .on_hover_text(t("Change icon", "Symbol ändern"))
-                                        .clicked()
-                                    {
-                                        e.icons[i] = (e.icons[i] + 1) % 5;
-                                        self.dirty = true;
-                                    }
-                                    let width = (ui.available_width() * 0.32).min(310.);
-                                    ui.add_sized(
-                                        [width, 26.],
-                                        Label::new(RichText::new(&e.names[i]).strong().color(col))
-                                            .halign(Align::Min)
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&e.names[i]);
-                                    self.dirty |= ui
-                                        .toggle_value(&mut e.muted[i], "M")
-                                        .on_hover_text(t("Mute", "Stumm"))
-                                        .changed();
-                                    if ui
-                                        .selectable_label(self.solo == Some(i), "S")
-                                        .on_hover_text("Solo")
-                                        .clicked()
-                                    {
-                                        self.solo = (self.solo != Some(i)).then_some(i);
-                                    }
-                                    ui.spacing_mut().slider_width =
-                                        (ui.available_width() - 110.).max(80.);
-                                    self.dirty |= ui
-                                        .add(
-                                            Slider::new(&mut e.gains[i], 0.0..=2.)
-                                                .step_by(0.01)
-                                                .show_value(false),
-                                        )
-                                        .changed();
-                                    ui.monospace(format!("{:3.0} %", e.gains[i] * 100.));
-                                    if art::button(
-                                        ui,
-                                        Icon::Reset,
-                                        "",
-                                        t("Reset track", "Spur zurücksetzen"),
-                                        false,
-                                    )
-                                    .clicked()
-                                    {
-                                        e.gains[i] = 1.;
-                                        e.muted[i] = false;
-                                        self.solo = None;
-                                        self.dirty = true;
-                                    }
+        if rows > 0 {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8., 5.);
+                for row in 0..rows {
+                    ui.columns(2, |cols| {
+                        for (column, ui) in cols.iter_mut().enumerate() {
+                            let i = row * 2 + column;
+                            if i >= tracks { break; }
+                            let tint = color(self.edit.icons[i]);
+                            let opacity = if self.solo == Some(i) { 1. } else { 0.55 };
+                            let _card = Frame::new()
+                                .fill(settings::surface(ui))
+                                .stroke(Stroke::new(1_f32, tint.gamma_multiply(opacity)))
+                                .corner_radius(7)
+                                .inner_margin(Margin::symmetric(7, 0))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    self.track_row(ui, i, de);
                                 });
-                            });
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("track_bounds",i)), _card.response.rect));
                         }
                     });
+                }
             });
-        ui.horizontal(|ui| {
-            if art::button(
-                ui,
-                Icon::Scissors,
-                t("Save selection", "Auswahl speichern"),
-                t("Save trim points on original", "Schnittpunkte speichern"),
-                false,
-            )
-            .clicked()
-            {
-                self.dirty = true;
-                self.persist();
-                if !self.dirty {
-                    self.saved = Some(Instant::now());
-                }
-            }
-            let export_button = ui
-                .add_enabled_ui(!busy && !self.loading, |ui| {
-                    art::button(
-                        ui,
-                        Icon::Export,
-                        t("Export & share", "Exportieren & teilen"),
-                        t("Create temporary MP4", "Temporäre MP4 erstellen"),
-                        true,
-                    )
-                })
-                .inner;
-            #[cfg(test)]
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(Id::new("export_test"), export_button.rect.center()));
-            if export_button.clicked() {
-                self.pause();
-                self.share = true;
-                self.size = 0;
-                self.result = None;
-                self.persist();
-            }
-            let star = p.stars.contains(&self.clip.path);
-            if art::button(
-                ui,
-                Icon::Star,
-                t("Favorite", "Favorit"),
-                t("Toggle favorite", "Favorit umschalten"),
-                star,
-            )
-            .clicked()
-            {
-                if star {
-                    p.stars.remove(&self.clip.path);
-                } else {
-                    p.stars.insert(self.clip.path.clone());
-                }
-            }
-            if self.saved.is_some_and(|s| s.elapsed().as_secs() < 2) {
-                ui.colored_label(rgb(0x43d88b), t("Saved", "Gespeichert"));
-            }
-        });
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("editor_bounds"), ui.min_rect()));
 
         self.clock.lock().gains = self.gains();
         if self.dirty && !ui.input(|i| i.pointer.any_down()) {
@@ -1151,4 +1160,43 @@ fn editor_interactions() {
     }
     assert!(e.share);
     assert_eq!(e.size, 0);
+    e.share = false;
+    e.clip.title = "Recording 2026-12-19 05-29-38-614".into();
+    setup_fonts(&ctx);
+    for (w,h,n,de) in [(1100.,720.,4,false),(860.,560.,6,true),(1100.,720.,0,true),(1100.,720.,4,true)] {
+        e.edit.names = vec!["SteelSeries Sonar - Microphone".into();n];
+        e.edit.icons = vec![1;n];
+        e.edit.muted = vec![false;n];
+        e.edit.gains = vec![1.;n];
+        let mut prefs = p.clone();
+        prefs.de = de;
+        let _ = ctx.run(RawInput {
+            screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(w,h))),..Default::default()
+        }, |ctx| {
+            TopBottomPanel::top("bar").exact_height(42.).show(ctx, |_| {});
+            CentralPanel::default().frame(Frame::central_panel(&ctx.style()).inner_margin(Margin::symmetric(12,8))).show(ctx, |ui| {
+                e.show(ui,&mut prefs);
+            });
+        });
+        let bounds = ctx.data(|d| d.get_temp::<Rect>(Id::new("editor_bounds")).unwrap());
+        let preview = ctx.data(|d| d.get_temp::<Rect>(Id::new("preview_rect")).unwrap());
+        eprintln!("{w}x{h} tracks={n} bounds={bounds:?} preview={preview:?}");
+        assert!(bounds.right()<=w && bounds.bottom()<=h && bounds.left()>=0.);
+        assert!(preview.height()>=if h>=720. {450.} else {260.});
+        for i in (0..n).step_by(2) {
+            let track = |idx:usize|ctx.data(|d| d.get_temp::<Rect>(Id::new(("track_bounds",idx))).unwrap());
+            assert!(track(i).right()+6.<=track(i+1).left());
+            assert!(track(i+1).right()<=w-10.);
+            if i>=2 { assert!(track(i-2).bottom()+4.<=track(i).top()); }
+        }
+    }
+    let button = || ctx.data(|d| d.get_temp::<Pos2>(Id::new("mixer_button")).unwrap());
+    let height = || ctx.data(|d| d.get_temp::<Rect>(Id::new("preview_rect")).unwrap().height());
+    draw(&mut e,Pos2::ZERO,false);
+    let initial = height();
+    for folded in [true,false] {
+        let pos=button();
+        for pressed in [false,true,false,false] { draw(&mut e,pos,pressed); }
+        assert_eq!(height(),initial + if folded {80.} else {0.});
+    }
 }
