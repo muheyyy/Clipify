@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.1 — Microphone recovery
+
+- Use the recorder clock when a microphone supplies invalid or stale timestamps.
+- Warn when microphone capture stalls and reconnect that input and its AAC encoder without restarting video.
+
 ## 3.1.0 — Clip sounds
 
 - Choose and preview Sage, Phoenix, Waylay, Jett or Tejo under Capture.

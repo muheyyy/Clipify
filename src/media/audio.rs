@@ -91,6 +91,8 @@ fn default_100() -> u32 { 100 }
 pub struct TrackHealth {
     #[cfg(test)]
     fail_next: AtomicBool,
+    #[cfg(test)]
+    stall_aac: AtomicBool,
     pub source: TrackSource,
     peak: AtomicU32,
     pub error: Mutex<Option<String>>,
@@ -101,6 +103,8 @@ impl TrackHealth {
         Self {
             #[cfg(test)]
             fail_next: AtomicBool::new(false),
+            #[cfg(test)]
+            stall_aac: AtomicBool::new(false),
             source, peak: AtomicU32::new(0), error: Mutex::new(None)
         }
     }
@@ -509,6 +513,8 @@ mod imp {
         exe: Option<String>,
         /// Aligned to the shared timeline yet (first packet / after a gap).
         synced: bool,
+        local_clock: bool,
+        last_accepted: std::time::Instant,
         /// When the endpoint last delivered a packet.
         last_data: std::time::Instant,
     }
@@ -533,7 +539,7 @@ mod imp {
         }
 
         /// Pulls every pending packet, placing it on the shared timeline.
-        unsafe fn drain(&mut self, clock: &Clock) -> bool {
+        unsafe fn drain(&mut self, clock: &Clock, mic: bool) -> bool {
             let mut alive = true;
             loop {
                 let packet = match self.ep.capture.GetNextPacketSize() {
@@ -585,10 +591,21 @@ mod imp {
                 self.last_data = std::time::Instant::now();
                 let got = (stereo.len() / 2) as i64;
                 let discont = (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0;
-                if qpc_hns != 0 {
-                    let at = clock.hns_to_frame(qpc_hns as i64);
+                if mic || qpc_hns != 0 {
+                    let stamped = clock.hns_to_frame(qpc_hns as i64);
+                    let mut at = stamped;
+                    if mic {
+                        let invalid = qpc_hns == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+                        let local = clock.now_frame() - got;
+                        if !self.local_clock && invalid_mic_time(stamped, local, invalid) {
+                            log::warn!("microphone timestamp invalid (offset {} ms), using recorder clock", (stamped-local) / 48);
+                            self.local_clock = true;
+                        }
+                        // Anchor once per stream, then count samples to avoid arrival jitter.
+                        if self.local_clock { at = local; }
+                    }
                     let err = at - self.end;
-                    if !self.synced || discont || err.abs() > RESYNC_FRAMES {
+                    if !self.synced || (discont && !self.local_clock) || err.abs() > RESYNC_FRAMES {
                         self.synced = true;
                         if err > 0 {
                             self.pad_to(at);
@@ -602,6 +619,7 @@ mod imp {
                     }
                 }
                 self.end += (stereo.len() / 2) as i64;
+                if got > 0 { self.last_accepted = self.last_data; }
                 self.buf.extend_from_slice(&stereo);
             }
             alive
@@ -655,6 +673,19 @@ mod imp {
             }
         }
         out
+    }
+
+    fn invalid_mic_time(stamped: i64, local: i64, invalid: bool) -> bool {
+        invalid || stamped.abs_diff(local) > LATENCY_FRAMES as u64
+    }
+
+    #[test]
+    fn microphone_clock_bounds() {
+        let now = 9_000_000_000;
+        assert!(invalid_mic_time(now - 8_854_437_000, now, false));
+        assert!(invalid_mic_time(now + 48000, now, false));
+        assert!(invalid_mic_time(now, now, true));
+        assert!(!invalid_mic_time(now - 480, now, false));
     }
 
     struct Clock {
@@ -1065,6 +1096,8 @@ mod imp {
             let mic = matches!(spec.source, TrackSource::Mic | TrackSource::Input { .. });
             let mut aac_failed = false;
             let mut first_packet = true;
+            let mut last_output = std::time::Instant::now();
+            let mut force_local = false;
             let mut pcm: Vec<i16> = Vec::with_capacity(FRAME as usize * 2);
             let mut mix: Vec<f32> = vec![0.0; FRAME as usize * 2];
             let mut denoiser = if spec.noise_suppression && matches!(spec.source, TrackSource::Mic | TrackSource::Input { .. }) {
@@ -1091,6 +1124,8 @@ mod imp {
                             pid,
                             exe,
                             synced: false,
+                            local_clock: force_local,
+                            last_accepted: std::time::Instant::now(),
                             last_data: std::time::Instant::now(),
                         };
                         // Data from a freshly opened stream represents "now".
@@ -1165,16 +1200,10 @@ mod imp {
                 let now = clock.now_frame();
                 let target = now - LATENCY_FRAMES;
                 sources.retain_mut(|s| {
-                    let alive = s.drain(&clock);
+                    let alive = s.drain(&clock, mic);
                     // Loopback endpoints send nothing while nothing plays.
                     // Only then fill with silence, so a briefly late packet
                     // never gets cut against padding.
-                    if mic && s.last_data.elapsed() >= std::time::Duration::from_secs(3) {
-                        let msg = format!("{}: no microphone packets, reconnecting",spec.name);
-                        log::warn!("{msg}");
-                        *health.error.lock() = Some(msg);
-                        return false;
-                    }
                     if s.last_data.elapsed() >= std::time::Duration::from_millis(IDLE_MS) {
                         s.pad_to(target);
                         s.synced = false;
@@ -1188,6 +1217,33 @@ mod imp {
                     alive
                 });
 
+                if mic {
+                    let timeout = std::time::Duration::from_secs(3);
+                    if let Some(s) = sources.first() {
+                        let reason = if s.last_data.elapsed() >= timeout {
+                            Some("no microphone packets")
+                        } else if s.last_accepted.elapsed() >= timeout {
+                            Some("microphone packets outside timeline")
+                        } else if last_output.elapsed() >= timeout {
+                            Some("no microphone AAC output")
+                        } else { None };
+                        if let Some(reason) = reason {
+                            let msg = format!("{}: {reason}, reconnecting", spec.name);
+                            log::warn!("{msg}");
+                            *health.error.lock() = Some(msg);
+                            health.peak.store(0, Ordering::Relaxed);
+                            sources.clear();
+                            encoder = None;
+                            aac_failed = true;
+                            force_local = true;
+                            last_scan = Some(std::time::Instant::now());
+                            last_output = std::time::Instant::now();
+                            pos = pos.max(target / FRAME * FRAME);
+                        }
+                    } else {
+                        last_output = std::time::Instant::now();
+                    }
+                }
                 let available = sources.iter().map(|s| s.end).min().unwrap_or(target);
                 let g = gain.load(Ordering::Acquire) as f32 * 0.001;
 
@@ -1219,6 +1275,10 @@ mod imp {
                         let gen = generation.load(Ordering::Acquire);
                         if mic { health.measure(&pcm); }
                         let mut encode = || enc.encode(&pcm, pts, |payload, t, d| {
+                            #[cfg(test)]
+                            if health.stall_aac.load(Ordering::Relaxed) { return; }
+                            if payload.is_empty() { return; }
+                            last_output = std::time::Instant::now();
                             if first_packet || aac_failed {
                                 log::info!("track {} AAC output ready", index+1);
                                 first_packet = false;
@@ -1285,6 +1345,43 @@ mod tests {
         assert_eq!(meter.db(),0.);
         for _ in 0..100 { meter.measure(&[0]); }
         assert_eq!(meter.db(),-60.);
+    }
+
+    #[cfg(all(windows,not(feature="headless-sim")))]
+    #[test]
+    #[ignore="requires a live Windows microphone, stores no audio files"]
+    fn live_microphone_reconnect() {
+        use std::time::{Duration,Instant};
+        let source = std::env::var("CLIPIFY_TEST_MIC").map(|device_id| TrackSource::Input { device_id }).unwrap_or(TrackSource::Mic);
+        let health = Arc::new(TrackHealth::new(source.clone()));
+        let spec = TrackSpec { source, name:"Test".into(),volume:100,noise_suppression:false,
+            send_to_monitor:false,monitor_volume:100,send_to_stream:false,stream_volume:100 };
+        let mut origin = 0;
+        unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&mut origin).unwrap(); }
+        let ring = Arc::new(Mutex::new(RollingRingBuffer::new(10,16)));
+        let capture = AudioCapture::start(vec![spec],vec![Arc::new(AtomicU32::new(1000))],vec![health.clone()],
+            String::new(),String::new(),origin,ring.clone(),
+            Arc::new(AtomicU32::new(1)),Arc::new(Mutex::new(None))).unwrap();
+        let until = Instant::now()+Duration::from_secs(9);
+        let mut observed = false;
+        let mut before = 0;
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            let bytes = ring.lock().bytes();
+            if before == 0 && bytes > 2000 {
+                before = bytes;
+                health.stall_aac.store(true,Ordering::Relaxed);
+            }
+            let err = health.error.lock().clone();
+            if err.as_deref().is_some_and(|s| s.contains("no microphone AAC output")) {
+                observed = true;
+                health.stall_aac.store(false,Ordering::Relaxed);
+            }
+            if observed && err.is_none() && bytes > before + 2000 { break; }
+        }
+        capture.stop();
+        assert!(before > 0 && observed && health.error.lock().is_none());
+        assert!(ring.lock().bytes() > before + 2000);
     }
 
     #[cfg(all(windows,not(feature="headless-sim")))]

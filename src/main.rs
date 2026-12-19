@@ -338,6 +338,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     let mut desired: Option<RecorderConfig> = None;
 
     let mut feedback_settings = None;
+    let mut mic_warning = false;
     let e = CaptureEngine::new();
     #[cfg(not(test))]
     watchdog::spawn(e.progress_probe());
@@ -423,6 +424,15 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
             continue;
         }
         let mut stats = e.stats();
+        let mic_problem = desired.is_some() && stats.track_health.iter().any(|h|
+            matches!(h.source, TrackSource::Mic | TrackSource::Input { .. }) && h.error.lock().is_some());
+        if mic_problem && !mic_warning {
+            if let Some((_, de, _)) = feedback_settings {
+                feedback::notify(if de { "Mikrofon unterbrochen · Neuer Versuch…" }
+                                 else { "Microphone interrupted · Retrying…" });
+            }
+        }
+        mic_warning = mic_problem;
         if session.as_ref().is_some_and(|s| s.finished()) && !finish_recording(&e,&mut session,&tx) {
             record = false;
             let _ = tx.send(Event::Recording(false));

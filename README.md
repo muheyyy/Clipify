@@ -6,7 +6,7 @@
 
 Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the replay, adjust game audio, voice chat, music and microphone levels separately, then export a clip to share.
 
-**[Download Clipify Native 3.1.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.1.0/Clipify-Native-3.1.0-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.1.0) · [Changelog](CHANGELOG.md)
+**[Download Clipify Native 3.1.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.1.1/Clipify-Native-3.1.1-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.1.1) · [Changelog](CHANGELOG.md)
 
 [Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
 
@@ -26,7 +26,7 @@ Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one 
 
 ## Get started
 
-1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.1.0-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.1.1-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
 2. Open **Settings → Capture** to select a monitor and replay length. Choose your recording preset under **Quality**.
 3. Choose your sources under **Audio tracks**. For separate SteelSeries Sonar channels, select the individual outputs and disable any overlapping system mix to avoid doubled audio. Sonar routing must be active.
 4. Recording starts automatically on a fresh install. If recording is off, click **Start capture**. Press **Ctrl + Shift + F8** to save a clip or change the shortcut under **Hotkeys**.
