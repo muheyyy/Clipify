@@ -29,7 +29,8 @@ fn home() -> PathBuf {
 struct CaptureLog;
 impl log::Log for CaptureLog {
     fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= log::Level::Info && m.target().starts_with("clipify_native::media::recorder")
+        m.level() <= log::Level::Info && (m.target().starts_with("clipify_native::media::recorder")
+            || m.target().starts_with("clipify_native::media::audio"))
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
@@ -183,6 +184,7 @@ enum Job {
     Interrupt,
     Feedback(u8, bool),
     Run(Option<RecorderConfig>),
+    Record(bool),
     Save(Option<String>),
     Gain(Vec<u32>),
     Quit,
@@ -192,6 +194,7 @@ enum Event {
     Recycled(String, Result<(), String>),
     Conflict(u32, u32),
     Stats(EngineStats),
+    Recording(bool),
     Saved(String),
     Error(String),
     Library(Vec<ClipMetadata>),
@@ -253,7 +256,80 @@ fn retry_policy() {
     assert_eq!(r.delay().as_secs(), 3);
 }
 
+#[derive(Default)]
+struct StartupGuard {
+    path: Option<PathBuf>,
+    interrupted: u8,
+    armed: bool,
+}
+impl StartupGuard {
+    fn open(path: PathBuf) -> Self {
+        let interrupted = fs::read_to_string(&path).ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or_default();
+        Self { path: Some(path), interrupted, armed: false }
+    }
+    fn local() -> Self {
+        if cfg!(test) { Self::default() } else { Self::open(home().join("capture-start.pending")) }
+    }
+    fn safe(&self) -> bool { self.interrupted >= 2 }
+    fn arm(&mut self) {
+        if self.armed { return; }
+        if let Some(path) = &self.path {
+            if let Err(e) = fs::write(path, self.interrupted.saturating_add(1).to_string()) {
+                log(&format!("cannot write startup marker: {e}"));
+                return;
+            }
+            self.armed = true;
+        }
+    }
+    fn clear(&mut self) {
+        if !self.armed { return; }
+        if let Some(path) = &self.path {
+            if let Err(e) = fs::remove_file(path) {
+                log(&format!("cannot remove startup marker: {e}"));
+            }
+        }
+        self.armed = false;
+        self.interrupted = 0;
+    }
+}
+#[test]
+fn interrupted_startup_recovery() {
+    let path = std::env::temp_dir().join(format!("clipify-test-{}.pending",std::process::id()));
+    let mut first = StartupGuard::open(path.clone());
+    assert!(!first.safe());
+    first.arm();
+    first.arm();
+    let mut retry = StartupGuard::open(path.clone());
+    assert_eq!(retry.interrupted,1);
+    retry.arm();
+    let mut safe = StartupGuard::open(path.clone());
+    assert!(safe.safe());
+    safe.arm();
+    safe.clear();
+    assert!(!path.exists());
+}
+
+fn finish_recording(e: &CaptureEngine, session: &mut Option<recorder::SessionRecording>, tx: &Sender<Event>) -> bool {
+    let Some(s) = session.take() else { return true };
+    let full = s.overflow.load(std::sync::atomic::Ordering::Acquire);
+    match e.finish_session(s) {
+        Ok(c) => {
+            editor::remember(&c);
+            let _ = tx.send(Event::Saved(c.file_name));
+            if full { let _ = tx.send(Event::Error("Recording stopped early. Disk writer fell behind.".into())); }
+            !full
+        }
+        Err(err) => {
+            let _ = tx.send(Event::Error(format!("Recording stopped: {err}")));
+            false
+        }
+    }
+}
+
 fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
+    let mut record = false;
+    let mut session: Option<recorder::SessionRecording> = None;
+    let mut guard = StartupGuard::local();
     let mut recovery = Recovery::default();
     let mut next_report = Instant::now() + Duration::from_secs(30);
     let mut desired: Option<RecorderConfig> = None;
@@ -265,13 +341,25 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
         match rx.recv_timeout(Duration::from_millis(300)) {
             #[cfg(all(test, feature = "headless-sim"))]
             Ok(Job::Interrupt) => e.stop(),
+            Ok(Job::Record(on)) => {
+                record = on && desired.is_some();
+                if !record {
+                    finish_recording(&e,&mut session,&tx);
+                    let _ = tx.send(Event::Recording(false));
+                }
+            }
             Ok(Job::Run(cfg)) => {
+                if !finish_recording(&e,&mut session,&tx) || cfg.is_none() {
+                    record = false;
+                    let _ = tx.send(Event::Recording(false));
+                }
                 recovery = Recovery::default();
                 desired = cfg.clone();
                 let running = e.is_running();
                 if running || e.capture_exited() {
                     e.stop();
                 }
+                if cfg.is_none() { guard.clear(); }
                 pending = cfg.map(|c| {
                     (
                         Instant::now()
@@ -308,7 +396,9 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                 e.set_track_volumes(&g)
             }
             Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                finish_recording(&e,&mut session,&tx);
                 e.stop();
+                guard.clear();
                 break;
             }
             _ => {}
@@ -317,7 +407,8 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
         if pending.as_ref().is_some_and(|(t, _)| Instant::now() >= *t) {
             let (_, mut cfg) = pending.take().unwrap();
             cfg.target_fps = cfg.target_fps.min(120);
-            log(&format!("starting {}p {}fps monitor={}", cfg.height, cfg.target_fps, cfg.monitor_index));
+            guard.arm();
+            log(&format!("starting {}p {}fps monitor={} display={:?} duplication={} audio tracks={}", cfg.height, cfg.target_fps, cfg.monitor_index, cfg.display_name, cfg.prefer_duplication, cfg.audio_tracks.len()));
 
             if let Err(err) = e.start(cfg) {
                 failure = Some(err.to_string());
@@ -327,6 +418,29 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
             continue;
         }
         let mut stats = e.stats();
+        if session.as_ref().is_some_and(|s| s.finished()) && !finish_recording(&e,&mut session,&tx) {
+            record = false;
+            let _ = tx.send(Event::Recording(false));
+        }
+        if record && session.is_none() && stats.state == EngineState::Buffering && stats.ring_frames > 0 {
+            match e.start_session() {
+                Ok(s) => {
+                    session = Some(s);
+                    let _ = tx.send(Event::Recording(true));
+                }
+                Err(RecorderError::EmptyBuffer) => {}
+                Err(err) => {
+                    record = false;
+                    let _ = tx.send(Event::Recording(false));
+                    let _ = tx.send(Event::Error(format!("Recording failed: {err}")));
+                }
+            }
+        }
+        if stats.buffered_seconds >= 1.0 && stats.ring_frames > 0 {
+            guard.clear();
+        } else if stats.state == EngineState::Recovering && desired.is_some() {
+            guard.arm();
+        }
         if let Some(cfg) = desired.as_ref() {
             let stopped = failure.is_some()
                 || !e.is_running()
@@ -384,6 +498,8 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     }
 }
 struct App {
+    recording: bool,
+    worker_thread: Option<thread::JoinHandle<()>>,
     login_start: bool,
     hide_at_login: Option<Instant>,
     updates: updates::Updates,
@@ -402,6 +518,8 @@ struct App {
     images: HashMap<String, TextureHandle>,
     devices: Vec<AudioDevice>,
     monitors: Vec<MonitorInfo>,
+    display_epoch: u32,
+    prefer_duplication: bool,
     tx: Sender<Job>,
     events: Sender<Event>,
     rx: Receiver<Event>,
@@ -491,7 +609,7 @@ fn main() -> eframe::Result {
             let (events, rx) = channel();
             let _ = tx.send(Job::Feedback(p.save_volume, p.de));
             let out = events.clone();
-            thread::spawn(move || worker(jobs, out));
+            let worker_thread = thread::spawn(move || worker(jobs, out));
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             let RawWindowHandle::Win32(window) = cc.window_handle()?.as_raw() else {
                 unreachable!()
@@ -503,10 +621,15 @@ fn main() -> eframe::Result {
                 window.hwnd.get(),
             );
             let _ = key.send((p.key, p.group, p.de));
-            let start = p.auto || std::env::args_os().any(|a| a == "--start-recording");
+            let guard = StartupGuard::local();
+            let safe = guard.safe() || std::env::args_os().any(|a| a == "--safe-mode");
+            let start = !safe && (p.auto || std::env::args_os().any(|a| a == "--start-recording"));
+            log(&format!("startup previous interruptions={} safe={safe} recording={start}",guard.interrupted));
             let minimized =
-                p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
+                !safe && p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
             let mut a = App {
+                recording: false,
+                worker_thread: Some(worker_thread),
                 section: if p.setup_pending != 0 { 0 } else { 2 },
                 login_start: startup::enabled(),
                 hide_at_login: minimized.then(Instant::now),
@@ -528,7 +651,9 @@ fn main() -> eframe::Result {
                 clips: vec![],
                 images: Default::default(),
                 devices: list_audio_devices(),
-                monitors: enumerate_monitors(),
+                display_epoch: clipify_native::media::recorder::display_epoch(),
+                prefer_duplication: guard.interrupted == 1,
+                monitors: if safe { Vec::new() } else { enumerate_monitors() },
                 tx,
                 events,
                 rx,
@@ -548,6 +673,10 @@ fn main() -> eframe::Result {
                     "Update cancelled or failed. Check native.log."
                 }
                 .into();
+            }
+            if safe {
+                a.notice = if a.p.de { "Abgesicherter Modus. Aufnahme pausiert. Prüfe den Monitor unter Einstellungen → Aufnahme." }
+                    else { "Safe mode. Recording paused. Check your monitor in Settings → Capture before starting." }.into();
             }
             a.scan();
             Ok(Box::new(a))
@@ -672,7 +801,7 @@ impl App {
         let accent = ui.visuals().selection.bg_fill;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
-            for (index, w) in [146., width - 146. - 124. - 117. - 24., 124., 117.]
+            for (index, w) in [146., width - 146. - 124. - 117. - 140. - 32., 124., 117.,140.]
                 .into_iter()
                 .enumerate()
             {
@@ -725,7 +854,7 @@ impl App {
                             fg,
                         );
                         if res
-                            .on_hover_text(t("Toggle recording", "Aufnahme umschalten"))
+                            .on_hover_text(t("Toggle replay capture", "Replay-Puffer umschalten"))
                             .clicked()
                         {
                             self.toggle()
@@ -779,6 +908,28 @@ impl App {
                             .clicked()
                         {
                             apply(&mut self.p.cfg, (i + 1) % 4)
+                        }
+                    }
+                    4 => {
+                        let rec = self.recording;
+                        let red = rgb(0xff5366);
+                        let center = r.left_center()+vec2(19.,0.);
+                        if rec {
+                            p.rect_filled(Rect::from_center_size(center,vec2(11.,11.)),2.,red);
+                        } else {
+                            p.circle_filled(center,5.,red);
+                        }
+                        text(r.center()+vec2(8.,0.),Align2::CENTER_CENTER,
+                            if rec {t("Stop & save","Speichern")} else {t("Record","Aufnehmen")},14.,fg);
+                        if res.on_hover_text(t("Record a full session until stopped. Capture changes start a new file.",
+                            "Bis zum Stopp aufnehmen. Aufnahmeänderungen starten eine neue Datei.")).clicked() {
+                            if !rec && !self.running {
+                                self.toggle();
+                                self.restart = None;
+                                self.start_capture();
+                            }
+                            self.recording = !rec;
+                            let _ = self.tx.send(Job::Record(!rec));
                         }
                     }
                     _ => {
@@ -1058,7 +1209,11 @@ impl eframe::App for App {
                         );
                     }
                 }
+                Event::Recording(on) => self.recording = on,
                 Event::Stats(s) => {
+                    if s.audio_error.is_none() && self.stats.audio_error.as_ref() == Some(&self.notice) {
+                        self.notice.clear();
+                    }
                     if let Some(e) = s.last_error.as_ref().or(s.audio_error.as_ref()) {
                         if &self.notice != e {
                             log(e);
@@ -1111,6 +1266,16 @@ impl eframe::App for App {
         }
         if self.poll.elapsed().as_secs() >= 2 {
             self.poll = Instant::now();
+            let epoch = clipify_native::media::recorder::display_epoch();
+            if epoch != self.display_epoch || (self.monitors.is_empty() && self.settings && self.section == 1) {
+                let selected = self.monitors.iter().find(|m| m.index == self.p.cfg.monitor_index).map(|m| m.name.clone());
+                self.monitors = enumerate_monitors();
+                self.display_epoch = epoch;
+                if let Some(m) = self.monitors.iter().find(|m| Some(&m.name) == selected.as_ref()) {
+                    self.p.cfg.monitor_index = m.index;
+                }
+                log(&format!("display refresh {epoch}, {} monitors",self.monitors.len()));
+            }
             if let Some(name) = foreground::foreground_exe().filter(|n| !n.starts_with("clipify")) {
                 self.activity = name.trim_end_matches(".exe").to_owned();
             }
@@ -1159,10 +1324,10 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(8.);
-                    let (r, _) = ui.allocate_exact_size(vec2(21., 30.), Sense::hover());
-                    settings::symbol(ui, 10, r.center(), rgb(0x71c8fc));
-                    ui.label(RichText::new("Clipify Native").size(15.).strong());
-                    ui.add_space(14.);
+                    if self.recording && ui.button(RichText::new("■ REC").color(rgb(0xff5366))).on_hover_text(if de {"Stoppen und speichern"} else {"Stop and save"}).clicked() {
+                        self.recording = false;
+                        let _ = self.tx.send(Job::Record(false));
+                    }
                     ui.selectable_value(&mut self.settings, false, "Clips");
                     ui.selectable_value(
                         &mut self.settings,
@@ -1170,11 +1335,7 @@ impl eframe::App for App {
                         if de { "Einstellungen" } else { "Settings" },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.updates.pending() && ui.button("Update").clicked() {
-                            self.settings = true;
-                            self.section = 6;
-                            self.query.clear();
-                        }
+                        self.updates.badge(ui, de);
                         if settings::tool(ui, 4, false, if de { "Tastenkürzel" } else { "Hotkeys" })
                         {
                             self.settings = true;
@@ -1227,6 +1388,10 @@ impl eframe::App for App {
             self.images.clear();
         }
         gallery::confirm(self, ctx);
+        if self.pending_delete.is_none() && self.updates.dialog(ctx, de, self.recording || self.editor.is_some()) {
+            self.quit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         let json = |p: &Pref| serde_json::to_vec_pretty(p).unwrap();
         if json(&old) != json(&self.p) {
             if let Err(err) = fs::write(home().join("settings.json"), json(&self.p)) {
@@ -1255,18 +1420,26 @@ impl eframe::App for App {
         }
         if self.restart.is_some_and(|t| Instant::now() >= t) {
             self.restart = None;
+            self.start_capture();
+        }
+    }
+}
+impl App {
+    fn start_capture(&mut self) {
             let mut cfg = self.p.cfg.clone();
+            cfg.prefer_duplication = self.prefer_duplication;
+            cfg.display_name = self.monitors.iter().find(|m| m.index == cfg.monitor_index).map(|m| m.name.clone());
             for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {
                 a.volume = g;
             }
             let _ = self.tx.send(Job::Run(Some(cfg)));
             self.stats.state = EngineState::Starting;
-        }
     }
 }
 impl Drop for App {
     fn drop(&mut self) {
         let _ = self.tx.send(Job::Quit);
+        if let Some(worker) = self.worker_thread.take() { let _ = worker.join(); }
     }
 }
 
@@ -1318,6 +1491,44 @@ fn preset_switch() {
     }
     tx.send(Job::Quit).unwrap();
     handle.join().unwrap();
+}
+
+#[cfg(all(test, feature = "headless-sim"))]
+#[test]
+fn session_controls() {
+    let (tx,jobs) = channel();
+    let (events,rx) = channel();
+    let worker = thread::spawn(move || worker(jobs,events));
+    let mut cfg = RecorderConfig::default();
+    cfg.output_dir = std::env::temp_dir().join(format!("Clipify-session-controls-{}",chrono::Utc::now().timestamp_millis()));
+    cfg.bitrate_kbps = 500;
+    let wait = |recording:bool| {
+        let deadline = Instant::now()+Duration::from_secs(10);
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
+                Event::Recording(on) if on == recording => break,
+                Event::Error(msg) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+    };
+    tx.send(Job::Run(Some(cfg.clone()))).unwrap();
+    tx.send(Job::Record(true)).unwrap();
+    wait(true);
+    thread::sleep(Duration::from_millis(1300));
+    tx.send(Job::Save(None)).unwrap();
+    cfg.height = 720;
+    tx.send(Job::Run(Some(cfg.clone()))).unwrap();
+    wait(true);
+    thread::sleep(Duration::from_millis(1300));
+    tx.send(Job::Record(false)).unwrap();
+    wait(false);
+    tx.send(Job::Quit).unwrap();
+    worker.join().unwrap();
+    let files: Vec<_> = fs::read_dir(&cfg.output_dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(files.iter().filter(|f| f.starts_with("Recording_") && f.ends_with(".mp4")).count(),2);
+    assert_eq!(files.iter().filter(|f| f.starts_with("Clipify_") && f.ends_with(".mp4")).count(),1);
+    assert!(!files.iter().any(|f| f.ends_with(".partial")));
 }
 
 #[cfg(all(test, feature = "headless-sim"))]

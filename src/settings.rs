@@ -471,7 +471,9 @@ row(ui,t("Replay length","Cliplänge"),t("Keep the last 5 seconds to 10 minutes.
 row(ui,"Monitor",t("Choose the display to record.","Bildschirm für die Aufnahme auswählen."),242.,|ui|{
 let label=|m:&MonitorInfo|format!("Monitor {}   ·   {} × {}",m.index+1,m.width,m.height);
 ComboBox::from_id_salt("monitor").width(ui.available_width()).selected_text(self.monitors.iter().find(|m|m.index==c.monitor_index).map(label).unwrap_or_default()).show_ui(ui,|ui|{for m in &self.monitors{ui.selectable_value(&mut c.monitor_index,m.index,label(m)).on_hover_text(&m.name);}});});
-row(ui,t("Start recording on launch","Beim Start aufnehmen"),t("Start the replay buffer when Clipify opens.","Puffer beim Öffnen von Clipify starten."),40.,|ui|switch(ui,&mut self.p.auto));});
+row(ui,t("Start recording on launch","Beim Start aufnehmen"),t("Start the replay buffer when Clipify opens.","Puffer beim Öffnen von Clipify starten."),40.,|ui|switch(ui,&mut self.p.auto));
+row(ui,t("Desktop Duplication","Desktopduplizierung"),t("Use the alternate capture method for this session. Takes effect on the next recording start.","Alternative Aufnahme für diese Sitzung. Gilt ab dem nächsten Aufnahmestart."),40.,|ui|switch(ui,&mut self.prefer_duplication));
+});
 caption(ui,t("Clip confirmation","Clip-Bestätigung"));
 group(ui,|ui|{
 row(ui,t("Save sound","Speicherton"),t("Set to 0% for a visual notification only.","Bei 0 % erscheint nur die Einblendung."),264.,|ui|{
@@ -516,6 +518,34 @@ if ui.button("×").on_hover_text(t("Remove track","Spur entfernen")).clicked(){r
 ui.label(format!("{} %",a.volume));
 ui.spacing_mut().slider_width=130.;ui.add(Slider::new(&mut a.volume,0..=200).show_value(false));});});
 ui.add_space(5.);ui.add(Label::new(RichText::new(source).size(12.).color(muted(ui))).truncate()).on_hover_text(source);
+if mic {
+    let health = self.stats.track_health.get(i).filter(|h| self.running && h.source == a.source);
+    let error = health.and_then(|h| h.error.lock().clone());
+    let muted_track = self.p.mute || a.volume == 0;
+    let level = if muted_track || error.is_some() { -60.0 } else { health.map_or(-60.0, |h| h.db()) };
+    if health.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(50)); }
+    ui.horizontal(|ui| {
+        let (bar,_) = ui.allocate_exact_size(vec2((ui.available_width()-100.).max(40.),7.),Sense::hover());
+        ui.painter().rect_filled(bar,3.,ui.visuals().widgets.inactive.bg_fill);
+        let fraction = (level+60.)/60.;
+        for (start,end,color) in [(0.,0.8,Color32::from_rgb(50,205,147)),(0.8,0.95,Color32::from_rgb(255,182,68)),(0.95,1.,Color32::from_rgb(248,84,98))] {
+            if fraction > start {
+                let mut fill=bar;
+                fill.min.x+=bar.width()*start;
+                fill.max.x=bar.left()+bar.width()*fraction.min(end);
+                ui.painter().rect_filled(fill,2.,color);
+            }
+        }
+        let text = if !self.running { t("Stopped","Gestoppt").into() }
+            else if error.is_some() { t("Retrying","Neustart").into() }
+            else if muted_track { t("Muted","Stumm").into() }
+            else if health.is_none() { t("Starting","Startet").into() }
+            else if level<=-60. { t("Silent","Stille").into() }
+            else { format!("{level:.0} dBFS") };
+        ui.small(text);
+    });
+    if let Some(msg) = error { ui.colored_label(ui.visuals().error_fg_color,msg); }
+}
 ui.add_space(6.);
 ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.send_to_monitor,"Monitor");ui.checkbox(&mut a.send_to_stream,"Stream");if mic{ui.checkbox(&mut a.noise_suppression,t("Noise suppression","Rauschunterdrückung"));}});
 ui.add_space(7.);});});}

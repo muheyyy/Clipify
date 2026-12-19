@@ -119,6 +119,8 @@ pub enum State {
     Failed,
 }
 pub struct Updates {
+    show_dialog: bool,
+    announce: bool,
     state: State,
     rx: Option<Receiver<Result<State>>>,
     last: Option<Instant>,
@@ -126,6 +128,8 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         Self {
+            show_dialog: false,
+            announce: false,
             state: State::Idle,
             rx: None,
             last: None,
@@ -161,6 +165,7 @@ impl Updates {
                 log(&e);
                 State::Failed
             });
+            self.announce = matches!(self.state, State::Available(_));
         }
         if auto
             && matches!(self.state, State::Idle | State::Current | State::Failed)
@@ -171,12 +176,68 @@ impl Updates {
             self.start(None);
         }
     }
-    pub fn pending(&self) -> bool {
-        matches!(self.state, State::Available(_) | State::Ready(_))
+    fn dot(ui: &mut Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(16., 18.), Sense::hover());
+        let pulse = ui.input(|i| (i.time * std::f64::consts::TAU / 2.4).sin()) as f32;
+        let red = |alpha| Color32::from_rgba_unmultiplied(255, 66, 82, alpha);
+        ui.painter().circle_filled(r.center(), 8., red((30. + 13. * pulse) as u8));
+        ui.painter().circle_filled(r.center(), 4.5, red((210. + 45. * pulse) as u8));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+    }
+
+    pub fn badge(&mut self, ui: &mut Ui, de: bool) {
+        let label = match self.state {
+            State::Available(_) => if de { "Update verfügbar" } else { "Update available" },
+            State::Ready(_) => if de { "Update bereit" } else { "Update ready" },
+            State::Downloading => if de { "Update wird geladen…" } else { "Downloading…" },
+            _ => return,
+        };
+        let button = ui.button(RichText::new(label).strong());
+        Self::dot(ui);
+        if button.clicked() {
+            self.announce = false;
+            self.show_dialog = true;
+        }
+    }
+
+    pub fn dialog(&mut self, ctx: &Context, de: bool, busy: bool) -> bool {
+        if self.announce && !busy {
+            self.announce = false;
+            self.show_dialog = true;
+        }
+        if !self.show_dialog { return false; }
+        let mut close = false;
+        let mut install = false;
+        let modal = Modal::new(Id::new("clipify-update")).show(ctx, |ui| {
+            ui.set_width(386.);
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                Self::dot(ui);
+                ui.heading(match self.state {
+                    State::Ready(_) => if de { "Update bereit" } else { "Update ready" },
+                    State::Failed => if de { "Update fehlgeschlagen" } else { "Update failed" },
+                    State::Checking | State::Current => "Updates",
+                    _ => if de { "Update verfügbar" } else { "Update available" },
+                });
+            });
+            ui.add_space(8.);
+            if let State::Available(v) | State::Ready(v) = &self.state {
+                ui.strong(format!("Clipify Native   v{VERSION}   →   v{v}"));
+            }
+            ui.add_space(8.);
+            install = self.controls(ui, de);
+            ui.add_space(8.);
+            close = ui.button(if de { "Später" } else { "Later" }).clicked();
+        });
+        if close || modal.should_close() || install { self.show_dialog = false; }
+        install
     }
     pub fn ui(&mut self, ui: &mut Ui, de: bool) -> bool {
-        let t = |a: &'static str, b: &'static str| if de { b } else { a };
         ui.label(format!("Clipify Native  v{VERSION}"));
+        self.controls(ui, de)
+    }
+    fn controls(&mut self, ui: &mut Ui, de: bool) -> bool {
+        let t = |a: &'static str, b: &'static str| if de { b } else { a };
         match &self.state {
             State::Available(v) => {
                 if ui
@@ -231,6 +292,34 @@ impl Updates {
         false
     }
 }
+#[test]
+fn update_dialog_only_announces_once() {
+    let mut updates = Updates::default();
+    let (tx,rx) = channel();
+    updates.rx = Some(rx);
+    tx.send(Ok(State::Available("3.0.7".into()))).unwrap();
+    updates.poll(true);
+    let ctx = Context::default();
+    let draw = |updates: &mut Updates, busy, de| {
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| updates.badge(ui,de));
+            assert!(!updates.dialog(ctx,de,busy));
+        });
+    };
+    draw(&mut updates,true,false);
+    assert!(!updates.show_dialog);
+    draw(&mut updates,false,false);
+    assert!(updates.show_dialog);
+    updates.show_dialog = false;
+    updates.poll(true);
+    draw(&mut updates,false,true);
+    assert!(!updates.show_dialog);
+    updates.state = State::Ready("3.0.7".into());
+    updates.show_dialog = true;
+    draw(&mut updates,false,true);
+    assert!(updates.show_dialog);
+}
+
 fn launch(v: &str) -> Result<()> {
     let helper = dir().join("ClipifyUpdate.exe");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

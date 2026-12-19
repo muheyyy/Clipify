@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.6 — Display changes and startup recovery
+
+- Show a dismissible update window and a softly pulsing red indicator when a new release is available. Keep the app logo in the Windows title bar only.
+
+- Record full sessions from the Clips page while retaining the instant replay buffer. Capture restarts split recordings into separate MP4s.
+- Show live microphone levels after gain, mute and noise suppression in Audio tracks. Handle signed 24-bit and 32-bit PCM, reconnect stalled inputs and retry failed AAC encoders with per-track errors.
+- Keep the last decodable group of frames when the replay window is shorter than the keyframe interval.
+- Remove the duplicate app name from the navigation bar.
+
+- Wait for asynchronous video encoders to finish queued frames before releasing the graphics device during a restart.
+
+- Refresh monitors and rebuild capture after display changes. Detect changes in the captured content size even when Windows keeps the old texture size.
+- Open one capture backend at a time. Retry an interrupted startup with Desktop Duplication. After two interrupted starts, open visibly with recording paused. Use `--safe-mode` to request this manually.
+- Log startup, monitor selection and graphics setup before encoder initialization.
+
 ## 3.0.5 — Windows encoder recovery and keyboard stability
 
 - Prefer the capture adapter on multi-GPU systems. Retry with system-memory NV12 input if Direct3D input fails. Try H.264 if HEVC fails, then Microsoft software H.264.

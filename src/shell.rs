@@ -33,6 +33,9 @@ unsafe extern "system" fn explorer(
 ) -> LRESULT {
     // Explorer can send callbacks directly to the window procedure. Only
     // handling queued messages in GetMessage misses those clicks.
+    if msg == WM_DISPLAYCHANGE {
+        clipify_native::media::recorder::display_changed();
+    }
     if msg == TRAY {
         let event = l.0 as u32 & 0xffff;
         let action = match event {

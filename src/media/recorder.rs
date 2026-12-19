@@ -135,6 +135,10 @@ pub struct RecorderConfig {
     pub bitrate_kbps: u32,
     pub codec: Codec,
     pub monitor_index: u32,
+    #[serde(skip)]
+    pub prefer_duplication: bool,
+    #[serde(skip)]
+    pub display_name: Option<String>,
     /// One entry per MP4 audio track (system, mic, specific apps…).
     pub audio_tracks: Vec<crate::media::audio::TrackSpec>,
     #[serde(default)]
@@ -156,6 +160,8 @@ impl Default for RecorderConfig {
             bitrate_kbps: 12_000,
             codec: Codec::H264,
             monitor_index: 0,
+            prefer_duplication: false,
+            display_name: None,
             audio_tracks: Vec::new(),
             streamer_output_device_id: String::new(),
             monitor_output_device_id: String::new(),
@@ -202,6 +208,8 @@ pub struct EngineStats {
     /// (e.g. the render device is held in exclusive mode by a game). Null when
     /// audio is healthy or disabled. The UI surfaces this on the deck.
     pub audio_error: Option<String>,
+    #[serde(skip)]
+    pub track_health: Vec<Arc<super::audio::TrackHealth>>,
     /// Privacy mode: a game is *not* in the foreground, so the engine is
     /// dropping frames and no gameplay is accumulating in the ring buffer.
     pub privacy_active: bool,
@@ -294,6 +302,7 @@ impl EncodedPacket {
 /// Eviction is GOP aligned: we never leave a buffer whose first video packet is
 /// a delta frame, otherwise the flushed MP4 would start with macro-block soup.
 pub struct RollingRingBuffer {
+    session: Option<(crossbeam_channel::Sender<EncodedPacket>, Arc<AtomicBool>)>,
     video: VecDeque<EncodedPacket>,
     audio: VecDeque<EncodedPacket>,
     window_hns: i64,
@@ -304,6 +313,7 @@ pub struct RollingRingBuffer {
 impl RollingRingBuffer {
     pub fn new(window_seconds: u32, hard_byte_cap_mb: usize) -> Self {
         Self {
+            session: None,
             video: VecDeque::with_capacity(window_seconds as usize * 120),
             audio: VecDeque::with_capacity(window_seconds as usize * 60),
             window_hns: window_seconds as i64 * HNS_PER_SECOND,
@@ -318,6 +328,12 @@ impl RollingRingBuffer {
     }
 
     pub fn push(&mut self, pkt: EncodedPacket) {
+        if let Some((tx, overflow)) = &self.session {
+            if let Err(e) = tx.try_send(pkt.clone()) {
+                overflow.store(e.is_full(), Ordering::Release);
+                self.session = None;
+            }
+        }
         self.bytes += pkt.heap_size();
         match pkt.track {
             TrackKind::Video => self.video.push_back(pkt),
@@ -347,6 +363,10 @@ impl RollingRingBuffer {
                 break;
             }
 
+            // Until the next keyframe arrives the entire GOP is needed for decoding.
+            if !over_bytes && !self.video.iter().skip(1).any(|p| p.keyframe) {
+                break;
+            }
             // Pop the leading GOP: the current key frame plus every delta frame
             // that depends on it.
             if let Some(front) = self.video.pop_front() {
@@ -395,6 +415,7 @@ impl RollingRingBuffer {
     }
 
     pub fn clear(&mut self) {
+        self.session = None;
         self.video.clear();
         self.audio.clear();
         self.bytes = 0;
@@ -412,7 +433,9 @@ impl RollingRingBuffer {
 
         // Find the first key frame at or after the lower bound (walking back so
         // we keep as much history as the user asked for).
-        let mut start_idx = 0usize;
+        let Some(mut start_idx) = self.video.iter().position(|p| p.generation == generation && p.keyframe) else {
+            return (Vec::new(),Vec::new());
+        };
         for (i, p) in self.video.iter().enumerate() {
             if p.generation == generation && p.keyframe && p.pts_hns >= lower_bound {
                 start_idx = i;
@@ -451,6 +474,7 @@ struct SharedState {
     running: AtomicBool,
     stop_requested: AtomicBool,
     pub(super) force_device_reset: AtomicBool,
+    force_keyframe: AtomicBool,
     /// Set by the frontend when privacy mode is on and no game has focus: the
     /// capture thread stops feeding the encoder, so the ring can never hold
     /// desktop footage.
@@ -480,6 +504,7 @@ impl SharedState {
             running: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
             force_device_reset: AtomicBool::new(false),
+            force_keyframe: AtomicBool::new(false),
             privacy_gate: AtomicBool::new(false),
             generation: Arc::new(AtomicU32::new(1)),
             dropped_frames: AtomicU64::new(0),
@@ -586,6 +611,7 @@ pub struct CaptureEngine {
     audio_error: Arc<parking_lot::Mutex<Option<String>>>,
     /// Live per-track levels (permille, 0-2000) shared with the audio threads.
     track_gains: Mutex<Vec<Arc<AtomicU32>>>,
+    track_health: Mutex<Vec<Arc<super::audio::TrackHealth>>>,
     /// Set by the muxer thread once the first flush produced a valid header.
     video_format: Arc<Mutex<Option<VideoFormatHeader>>>,
 }
@@ -614,6 +640,7 @@ impl CaptureEngine {
             audio: Mutex::new(None),
             audio_error: Arc::new(parking_lot::Mutex::new(None)),
             track_gains: Mutex::new(Vec::new()),
+            track_health: Mutex::new(Vec::new()),
             video_format: Arc::new(Mutex::new(None)),
         }
     }
@@ -636,6 +663,8 @@ impl CaptureEngine {
         let ring = self.shared.ring.lock();
         let frames = self.shared.frames_encoded.load(Ordering::Relaxed).max(1);
         let (w, h) = *self.shared.dimensions.read();
+        let track_health = self.track_health.lock().clone();
+        let track_error = track_health.iter().find_map(|h| h.error.lock().clone());
 
         EngineStats {
             state: *self.shared.state.read(),
@@ -673,7 +702,8 @@ impl CaptureEngine {
                 )
             }),
             audio_drift_ms: *self.shared.audio_drift_ms.read(),
-            audio_error: self.audio_error.lock().clone(),
+            audio_error: track_error.or_else(|| self.audio_error.lock().clone()),
+            track_health,
             privacy_active: self.shared.privacy_gate.load(Ordering::Acquire),
             uptime_seconds: self
                 .shared
@@ -720,6 +750,7 @@ impl CaptureEngine {
         // Audio first: WASAPI needs a couple of hundred ms to spin up its
         // endpoints, and starting it early keeps A/V aligned from frame zero.
         if !cfg.audio_tracks.is_empty() {
+            log::info!("opening {} audio tracks before video capture", cfg.audio_tracks.len());
             *self.audio_error.lock() = None;
             let gains: Vec<Arc<AtomicU32>> = cfg
                 .audio_tracks
@@ -727,9 +758,12 @@ impl CaptureEngine {
                 .map(|t| Arc::new(AtomicU32::new(t.volume.min(200) * 10)))
                 .collect();
             *self.track_gains.lock() = gains.clone();
+            let health: Vec<_> = cfg.audio_tracks.iter().map(|t| Arc::new(super::audio::TrackHealth::new(t.source.clone()))).collect();
+            *self.track_health.lock() = health.clone();
             match crate::media::audio::AudioCapture::start(
                 cfg.audio_tracks.clone(),
                 gains,
+                health,
                 cfg.streamer_output_device_id.clone(),
                 cfg.monitor_output_device_id.clone(),
                 self.shared.clock_origin.load(Ordering::Acquire),
@@ -746,10 +780,12 @@ impl CaptureEngine {
         } else {
             *self.audio_error.lock() = None;
             self.track_gains.lock().clear();
+            self.track_health.lock().clear();
         }
 
         let shared = Arc::clone(&self.shared);
         let fmt = Arc::clone(&self.video_format);
+        log::info!("starting video capture thread");
         let thread_cfg = cfg.clone();
         let handle = std::thread::Builder::new()
             .name("clipify-capture".into())
@@ -794,6 +830,7 @@ impl CaptureEngine {
             let _ = h.join();
         }
         self.shared.running.store(false, Ordering::Release);
+        self.track_health.lock().clear();
         self.shared.set_state(EngineState::Idle);
         self.shared.ring.lock().clear();
     }
@@ -843,6 +880,52 @@ impl CaptureEngine {
     }
 
     /// The Alt+C path. Target: < 50 ms wall clock for a 60 s 1080p60 buffer.
+    pub fn start_session(&self) -> RResult<SessionRecording> {
+        let cfg = self.config();
+        let (tx, rx) = crossbeam_channel::bounded::<EncodedPacket>(512);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let header = self.video_format.lock();
+        let format = header.clone().ok_or(RecorderError::EmptyBuffer)?;
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let mut ring = self.shared.ring.lock();
+        if ring.session.is_some() { return Err(RecorderError::AlreadyRunning); }
+        if !self.is_running() || !ring.video.back().is_some_and(|p| p.generation == generation) {
+            return Err(RecorderError::EmptyBuffer);
+        }
+        let job = std::thread::Builder::new().name("clipify-session".into()).spawn(move || {
+            let mut packets = rx.into_iter().filter(|p| p.generation == generation);
+            let first = packets.find(|p| p.track == TrackKind::Video && p.keyframe)
+                .ok_or(RecorderError::EmptyBuffer)?;
+            let base = first.pts_hns;
+            let start = std::time::Instant::now();
+            let file_name = format!("Recording_{}.mp4",chrono::Local::now().format("%Y-%m-%d_%H-%M-%S-%3f"));
+            let path = cfg.output_dir.join(&file_name);
+            let tmp = path.with_extension("partial");
+            let names: Vec<_> = cfg.audio_tracks.iter().take(super::audio::MAX_TRACKS).map(|a| a.name.clone()).collect();
+            let mut end = base;
+            let stream = std::iter::once(first).chain(packets)
+                .filter(|p| p.pts_hns >= base)
+                .inspect(|p| if p.track == TrackKind::Video { end = end.max(p.pts_hns+p.duration_hns); });
+            platform::write_packets(&tmp, &format, (0..names.len() as u8).collect(), base, stream)?;
+            std::fs::rename(&tmp, &path)?;
+            Ok(ClipWriteResult {
+                path: path.to_string_lossy().into_owned(), file_name,
+                duration_seconds: (end-base) as f32 / HNS_PER_SECOND as f32,
+                size_bytes: std::fs::metadata(path)?.len(), flush_ms: start.elapsed().as_secs_f32()*1000.,
+                width: format.width, height: format.height, fps: format.fps_num,
+                has_audio: !names.is_empty(), audio_tracks: names,
+            })
+        })?;
+        ring.session = Some((tx, overflow.clone()));
+        self.shared.force_keyframe.store(true, Ordering::Release);
+        Ok(SessionRecording { job, overflow })
+    }
+
+    pub fn finish_session(&self, session: SessionRecording) -> RResult<ClipWriteResult> {
+        self.shared.ring.lock().session = None;
+        session.job.join().map_err(|_| RecorderError::Other("Recording writer stopped".into()))?
+    }
+
     pub fn flush_to_disk(&self, max_seconds: Option<f32>) -> RResult<ClipWriteResult> {
         if !self.is_running() {
             return Err(RecorderError::NotRunning);
@@ -860,6 +943,7 @@ impl CaptureEngine {
         };
         // ----------------------------------------------------------------
 
+        if video.is_empty() { return Err(RecorderError::EmptyBuffer); }
         let header = self
             .video_format
             .lock()
@@ -913,6 +997,14 @@ impl CaptureEngine {
             audio_tracks,
         })
     }
+}
+
+pub struct SessionRecording {
+    job: std::thread::JoinHandle<RResult<ClipWriteResult>>,
+    pub overflow: Arc<AtomicBool>,
+}
+impl SessionRecording {
+    pub fn finished(&self) -> bool { self.job.is_finished() }
 }
 
 impl Default for CaptureEngine {
@@ -971,6 +1063,7 @@ mod win {
                 let monitor = output.GetDesc()?.Monitor;
                 let interop: IGraphicsCaptureItemInterop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
                 let item: GraphicsCaptureItem = interop.CreateForMonitor(monitor)?;
+                log::info!("WGC monitor item created");
                 // Free-threaded capture can still dispatch a final callback after
                 // Close and CoUninitialize. Keep the module, not the session, alive.
                 static PIN: std::sync::Once = std::sync::Once::new();
@@ -981,6 +1074,10 @@ mod win {
                         windows::core::w!("GraphicsCapture.dll"), &mut module);
                 });
                 let size = item.Size()?;
+                log::info!("creating WGC pool {}x{}",size.Width,size.Height);
+                if size.Width <= 0 || size.Height <= 0 {
+                    return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
+                }
                 let dxgi: IDXGIDevice = device.cast()?;
                 let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?;
                 let direct3d: IDirect3DDevice = inspectable.cast()?;
@@ -990,6 +1087,7 @@ mod win {
                     2,
                     SizeInt32 { Width: size.Width, Height: size.Height },
                 )?;
+                log::info!("creating WGC session");
                 let session = pool.CreateCaptureSession(&item)?;
                 let _ = session.SetIsCursorCaptureEnabled(true);
                 // Windows may keep the border if this desktop app has not been
@@ -1118,8 +1216,13 @@ mod win {
         }
     }
     impl GraphicsStack {
+        #[cfg(test)]
         pub fn create(monitor_index: u32) -> RResult<Self> {
+            Self::open(monitor_index, None, false)
+        }
+        fn open(monitor_index: u32, name: Option<&str>, duplication: bool) -> RResult<Self> {
             unsafe {
+                log::info!("DXGI enumerating monitor={monitor_index} display={name:?} duplication={duplication}");
                 let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(hr)?;
 
                 // Walk adapters/outputs to find the requested monitor. Index is
@@ -1145,8 +1248,14 @@ mod win {
                             Ok(o) => o,
                             Err(_) => break,
                         };
-                        if flat == monitor_index {
-                            return Self::build(&adapter, &adesc, &output);
+                        if let Ok(desc) = output.GetDesc() {
+                            let id = String::from_utf16_lossy(&desc.DeviceName);
+                            let id = id.trim_end_matches('\0');
+                            if desc.AttachedToDesktop.as_bool() && name.map_or(flat == monitor_index, |n| n == id) {
+                                let r = desc.DesktopCoordinates;
+                                log::info!("display {id} {}x{} vendor={:04x} device={:04x} creating D3D11",r.right-r.left,r.bottom-r.top,adesc.VendorId,adesc.DeviceId);
+                                return Self::build(&adapter, &adesc, &output, duplication);
+                            }
                         }
                         flat += 1;
                         output_idx += 1;
@@ -1161,6 +1270,7 @@ mod win {
             adapter: &IDXGIAdapter1,
             adesc: &DXGI_ADAPTER_DESC1,
             output: &IDXGIOutput,
+            prefer_duplication: bool,
         ) -> RResult<Self> {
             let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
             let mut device: Option<ID3D11Device> = None;
@@ -1189,7 +1299,17 @@ mod win {
             let mt: ID3D11Multithread = device.cast().map_err(hr)?;
             let _ = mt.SetMultithreadProtected(TRUE);
 
-            let wgc = match WgcCapture::create(&device, output) {
+            let duplicate = || -> windows::core::Result<IDXGIOutputDuplication> {
+                log::info!("opening Desktop Duplication");
+                output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)
+            };
+            let mut duplication = None;
+            if prefer_duplication {
+                duplication = Some(duplicate().map_err(hr)?);
+            }
+            let wgc = if duplication.is_some() { None } else {
+                log::info!("opening Windows Graphics Capture");
+                match WgcCapture::create(&device, output) {
                 Ok(capture) => {
                     log::info!("[clipify::recorder] Windows Graphics Capture started for monitor");
                     Some(capture)
@@ -1198,15 +1318,10 @@ mod win {
                     log::warn!("[clipify::recorder] Windows Graphics Capture unavailable; using Desktop Duplication: {e}");
                     None
                 }
-            };
-            let output1: IDXGIOutput1 = output.cast().map_err(hr)?;
-            let duplication = match output1.DuplicateOutput(&device) {
-                Ok(d) => Some(d),
-                Err(e) if wgc.is_some() => {
-                    log::warn!("[clipify::recorder] Desktop Duplication unavailable; continuing with WGC: {e}");
-                    None
                 }
-                Err(e) => return Err(hr(e)),
+            };
+            if wgc.is_none() && duplication.is_none() {
+                duplication = Some(duplicate().map_err(hr)?);
             };
             let (src_width, src_height) = if let Some(wgc) = wgc.as_ref() {
                 (wgc.width, wgc.height)
@@ -1420,6 +1535,7 @@ mod win {
         async_mode: bool,
         pending_input: u32,
         pending_output: u32,
+        drain_complete: bool,
         width: u32,
         height: u32,
         fps: u32,
@@ -1436,6 +1552,69 @@ mod win {
             log::warn!("encoder {name}: {error}");
             error
         }
+    }
+
+    #[test]
+    #[ignore = "Windows Media Foundation synthetic session integration"]
+    fn session_with_pcm_mics() {
+        use crate::media::{audio, mixdown, library::preview};
+        let _mf = MfSession::new().unwrap();
+        let gfx = GraphicsStack::create(0).unwrap();
+        let mut enc = HardwareEncoder::configure(&gfx.device,640,360,30,2000,Codec::H264,
+            &gfx.adapter_name,gfx.vram_mb,None,true,0).unwrap();
+        let pixels = vec![128u8;640*360*3/2];
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width:640,Height:360,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC{Count:1,Quality:0}, ..Default::default()
+        };
+        let mut tex = None;
+        unsafe { gfx.device.CreateTexture2D(&desc,Some(&D3D11_SUBRESOURCE_DATA{
+            pSysMem:pixels.as_ptr().cast(),SysMemPitch:640,SysMemSlicePitch:0
+        }),Some(&mut tex)).unwrap() };
+        let tex = tex.unwrap();
+        let mut packets = unsafe { audio::tones(24,0) };
+        packets.extend(unsafe { audio::tones(32,1) });
+        for i in 0..105 {
+            enc.submit(&tex,i*333333,333333,i%30==0).unwrap();
+            enc.drain(|data,pts_hns,duration_hns,keyframe| packets.push(EncodedPacket{
+                data,pts_hns,duration_hns,keyframe,generation:1,track:TrackKind::Video
+            })).unwrap();
+        }
+        packets.sort_by_key(|p|p.pts_hns);
+        let engine = CaptureEngine::new();
+        let dir = std::env::temp_dir().join(format!("Clipify-session-{}-{}",std::process::id(),chrono::Utc::now().timestamp_millis()));
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let mut cfg = engine.config.write();
+            cfg.output_dir = dir;
+            cfg.audio_tracks = ["Mic 24","Mic 32"].iter().map(|name| audio::TrackSpec {
+                name:name.to_string(), source:audio::TrackSource::Mic, volume:100,noise_suppression:false,
+                send_to_stream:false,stream_volume:100,send_to_monitor:false,monitor_volume:100,
+            }).collect();
+        }
+        engine.shared.running.store(true,Ordering::Release);
+        *engine.video_format.lock() = Some(enc.header.clone());
+        engine.shared.ring.lock().set_window(1);
+        let mut before = packets.iter().find(|p|p.track==TrackKind::Video && p.keyframe).unwrap().clone();
+        before.pts_hns = -333333;
+        engine.shared.ring.lock().push(before);
+        let session = engine.start_session().unwrap();
+        for pkt in packets { engine.shared.ring.lock().push(pkt); }
+        let replay = engine.flush_to_disk(None).unwrap();
+        let recording = engine.finish_session(session).unwrap();
+        eprintln!("session {}s replay {}s",recording.duration_seconds,replay.duration_seconds);
+        assert!(recording.duration_seconds>3.0 && replay.duration_seconds<recording.duration_seconds);
+        for result in [recording,replay] {
+            eprintln!("checking {}",result.file_name);
+            let path=Path::new(&result.path);
+            assert_eq!(mixdown::track_count(path).unwrap(),2);
+            for index in 0..2 {
+                let wav=mixdown::decode_track(path,index).unwrap();
+                assert!(wav[44..].iter().any(|b|*b!=0));
+            }
+            assert!(preview::Video::new(path).unwrap().frame(0.).unwrap().is_some());
+        }
+        engine.stop();
     }
 
     #[test]
@@ -1769,6 +1948,7 @@ mod win {
                     async_mode,
                     pending_input: 0,
                     pending_output: 0,
+                    drain_complete: false,
                     width,
                     height,
                     fps,
@@ -1949,7 +2129,8 @@ mod win {
                 match me_transform_need_input_or(kind) {
                     EventKind::NeedInput => self.pending_input += 1,
                     EventKind::HaveOutput => self.pending_output += 1,
-                    EventKind::DrainComplete | EventKind::Other => {}
+                    EventKind::DrainComplete => self.drain_complete = true,
+                    EventKind::Other => {}
                 }
             }
         }
@@ -1990,8 +2171,21 @@ mod win {
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                // Discard pending output on teardown. No consumer remains to drain it.
-                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                // NVIDIA can still have callbacks queued on RTWorkQ. Keep the
+                // transform and D3D manager alive until the last output returns.
+                if self.async_mode && self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).is_ok() {
+                    let deadline = Instant::now() + Duration::from_millis(750);
+                    while !self.drain_complete && Instant::now() < deadline {
+                        if self.drain(|_,_,_,_| {}).is_err() { break; }
+                        if !self.drain_complete { std::thread::sleep(Duration::from_millis(2)); }
+                    }
+                }
+                if !self.drain_complete {
+                    if self.async_mode { log::warn!("encoder drain incomplete, flushing"); }
+                    self.flush();
+                } else {
+                    log::info!("encoder drain complete");
+                }
                 let _ = self
                     .transform
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -2058,6 +2252,18 @@ mod win {
         video: &[EncodedPacket],
         audio: &[EncodedPacket],
     ) -> RResult<Vec<u8>> {
+        let mut indices: Vec<_> = audio.iter().filter_map(|p| match p.track {
+            TrackKind::Audio(i) => Some(i), _ => None,
+        }).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        write_packets(path, header, indices, video.first().map_or(0, |p| p.pts_hns), video.iter().chain(audio).cloned())
+    }
+
+    pub(super) fn write_packets(
+        path: &Path, header: &VideoFormatHeader, indices: Vec<u8>,
+        base_pts: i64, packets: impl Iterator<Item=EncodedPacket>,
+    ) -> RResult<Vec<u8>> {
         unsafe {
             let _session = MfSession::new()?;
             let wide: Vec<u16> = path
@@ -2116,15 +2322,6 @@ mod win {
                 .map_err(hr)?;
 
             // ---- audio streams (AAC pass-through), one per track ----
-            let mut indices: Vec<u8> = audio
-                .iter()
-                .filter_map(|p| match p.track {
-                    TrackKind::Audio(i) => Some(i),
-                    _ => None,
-                })
-                .collect();
-            indices.sort_unstable();
-            indices.dedup();
             let mut astreams: Vec<(u8, u32)> = Vec::new();
             for &idx in &indices {
                 let atype = MFCreateMediaType().map_err(hr)?;
@@ -2158,23 +2355,19 @@ mod win {
 
             writer.BeginWriting().map_err(hr)?;
 
-            let base_pts = video.first().map(|p| p.pts_hns).unwrap_or(0);
-            for pkt in video {
+            for pkt in packets {
+                let stream = match pkt.track {
+                    TrackKind::Video => vstream,
+                    TrackKind::Audio(i) => astreams.iter().find(|(idx,_)| *idx == i)
+                        .ok_or_else(||RecorderError::Other("Unexpected audio stream".into()))?.1,
+                };
                 let sample = make_sample(
                     &pkt.data,
-                    pkt.pts_hns - base_pts,
+                    (pkt.pts_hns - base_pts).max(0),
                     pkt.duration_hns,
                     pkt.keyframe,
                 )?;
-                writer.WriteSample(vstream, &sample).map_err(hr)?;
-            }
-            for &(idx, s) in &astreams {
-                for pkt in audio.iter().filter(|p| p.track == TrackKind::Audio(idx)) {
-                    // Clamp negative rebased stamps: WriteSample rejects them.
-                    let t = (pkt.pts_hns - base_pts).max(0);
-                    let sample = make_sample(&pkt.data, t, pkt.duration_hns, true)?;
-                    writer.WriteSample(s, &sample).map_err(hr)?;
-                }
+                writer.WriteSample(stream, &sample).map_err(hr)?;
             }
 
             writer.Finalize().map_err(hr)?;
@@ -2237,6 +2430,7 @@ mod win {
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
     ) {
+        log::info!("initializing Media Foundation");
         let _session = match MfSession::new() {
             Ok(s) => s,
             Err(e) => {
@@ -2251,9 +2445,19 @@ mod win {
         let mut skip = 0;
         let mut fallback_level = 0u32;
 
+        let mut duplicate = cfg.prefer_duplication;
+        let mut epoch = display_epoch();
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
+            if epoch != display_epoch() {
+                epoch = display_epoch();
+                skip = 0;
+                fallback_level = 0;
+                duplicate = cfg.prefer_duplication;
+                std::thread::sleep(Duration::from_millis(450));
+                if epoch != display_epoch() || shared.stop_requested.load(Ordering::Acquire) { continue; }
+            }
             // ---------------- build (or rebuild) the graphics stack -------
-            let mut gfx = match GraphicsStack::create(cfg.monitor_index) {
+            let gfx = match GraphicsStack::open(cfg.monitor_index, cfg.display_name.as_deref(), duplicate) {
                 Ok(g) => g,
                 Err(e) => {
                     shared.recover(format!("capture device: {e}"));
@@ -2282,6 +2486,7 @@ mod win {
             };
             let (dst_w, dst_h) = (dst_w & !1, dst_h & !1);
 
+            log::info!("creating video processor {}x{} -> {dst_w}x{dst_h}",gfx.src_width,gfx.src_height);
             let mut converter = match ColorConverter::new(
                 &gfx.device,
                 &gfx.context,
@@ -2369,12 +2574,17 @@ mod win {
                     break 'outer;
                 }
 
+                if epoch != display_epoch() {
+                    shared.begin_rebuild("Windows display configuration changed");
+                    continue 'outer;
+                }
                 // A static desktop still emits repeated frames. Intentional
                 // privacy pauses must never be treated as a stalled encoder.
                 if shared.privacy_gate.load(Ordering::Acquire) {
                     last_output = Instant::now();
                 } else if last_output.elapsed() >= Duration::from_secs(10) {
-                    skip = encoder.attempt;
+                    if !have_frame && gfx.wgc.is_some() { duplicate = true; }
+                    else { skip = encoder.attempt; }
                     shared.begin_rebuild("no encoded video for 10 seconds");
                     continue 'outer;
                 }
@@ -2415,6 +2625,13 @@ mod win {
                     match wgc.pool.TryGetNextFrame() {
                         Ok(frame) => {
                             wgc_empty_frames = 0;
+                            if let Ok(size) = frame.ContentSize() {
+                                if (size.Width, size.Height) != (gfx.src_width as i32, gfx.src_height as i32) {
+                                    shared.begin_rebuild(format!("capture resized to {}x{}",size.Width,size.Height));
+                                    std::thread::sleep(Duration::from_millis(250));
+                                    continue 'outer;
+                                }
+                            }
                             let surface = frame.Surface();
                             match surface.and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
                                 .and_then(|access| unsafe { access.GetInterface::<ID3D11Texture2D>() }) {
@@ -2424,7 +2641,9 @@ mod win {
                                 }
                                 Err(e) => {
                                     log::warn!("[clipify::recorder] WGC surface unavailable; switching to Desktop Duplication: {e}");
-                                    gfx.wgc = None;
+                                    duplicate = true;
+                                    shared.begin_rebuild("WGC surface unavailable");
+                                    continue 'outer;
                                 }
                             }
                         }
@@ -2432,7 +2651,9 @@ mod win {
                             wgc_empty_frames += 1;
                             if wgc_empty_frames >= cfg.target_fps.max(1) * 5 {
                                 log::warn!("[clipify::recorder] WGC produced no frames for five seconds; switching to Desktop Duplication");
-                                gfx.wgc = None;
+                                duplicate = true;
+                                shared.begin_rebuild("WGC startup timed out");
+                                continue 'outer;
                             }
                         }
                     }
@@ -2566,6 +2787,14 @@ mod win {
                             continue 'outer;
                         }
 
+                        if shared.force_keyframe.swap(false,Ordering::AcqRel) {
+                            force_key = true;
+                            unsafe {
+                                if let Ok(api) = encoder.transform.cast::<ICodecAPI>() {
+                                    let _ = set_codec_u32(&api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
+                                }
+                            }
+                        }
                         let submit_succeeded = match encoder.submit(converter.output(), pts, frame_hns, force_key) {
                             Err(e) => {
                             if matches!(e, RecorderError::DeviceLost(_)) {
@@ -2683,6 +2912,14 @@ mod sim {
     }
 
     pub(super) fn boost_thread() {}
+
+    pub(super) fn write_packets(path:&Path, _: &VideoFormatHeader, indices:Vec<u8>, _:i64,
+        packets:impl Iterator<Item=EncodedPacket>) -> RResult<Vec<u8>> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)?;
+        for pkt in packets { file.write_all(&pkt.data)?; }
+        Ok(indices)
+    }
 
     pub(super) fn mux(
         path: &Path,
@@ -2860,6 +3097,10 @@ pub struct MonitorInfo {
     pub primary: bool,
     pub adapter: String,
 }
+
+static DISPLAY_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn display_changed() { DISPLAY_EPOCH.fetch_add(1, Ordering::Release); }
+pub fn display_epoch() -> u32 { DISPLAY_EPOCH.load(Ordering::Acquire) }
 
 pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     #[cfg(all(windows, not(feature = "headless-sim")))]

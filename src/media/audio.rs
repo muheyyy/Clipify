@@ -87,6 +87,37 @@ pub struct TrackSpec {
 fn default_true() -> bool { true }
 fn default_100() -> u32 { 100 }
 
+#[derive(Debug)]
+pub struct TrackHealth {
+    #[cfg(test)]
+    fail_next: AtomicBool,
+    pub source: TrackSource,
+    peak: AtomicU32,
+    pub error: Mutex<Option<String>>,
+}
+
+impl TrackHealth {
+    pub fn new(source: TrackSource) -> Self {
+        Self {
+            #[cfg(test)]
+            fail_next: AtomicBool::new(false),
+            source, peak: AtomicU32::new(0), error: Mutex::new(None)
+        }
+    }
+
+    fn measure(&self, pcm: &[i16]) {
+        let peak = pcm.iter().map(|s| s.unsigned_abs() as u32).max().unwrap_or(0);
+        // Hold short transients across UI redraws, then decay about 36 dB/s.
+        let prior = self.peak.load(Ordering::Relaxed);
+        self.peak.store(peak.max(prior * 915 / 1000), Ordering::Relaxed);
+    }
+
+    pub fn db(&self) -> f32 {
+        let level = self.peak.load(Ordering::Relaxed) as f32 / 32768.0;
+        (20.0 * level.log10()).clamp(-60.0, 0.0)
+    }
+}
+
 pub struct AudioCapture {
     stop: Arc<AtomicBool>,
     handles: Vec<std::thread::JoinHandle<()>>,
@@ -99,6 +130,7 @@ impl AudioCapture {
     pub fn start(
         tracks: Vec<TrackSpec>,
         gains: Vec<Arc<AtomicU32>>,
+        health: Vec<Arc<TrackHealth>>,
         streamer_output_device_id: String,
         monitor_output_device_id: String,
         origin_qpc: i64,
@@ -141,7 +173,7 @@ impl AudioCapture {
             let stop_c = Arc::clone(&stop);
             let ring_c = Arc::clone(&ring);
             let gen_c = Arc::clone(&generation);
-            let status_c = Arc::clone(&status);
+            let status_c = Arc::clone(&health[i]);
             let feeds_itself = matches!(&spec.source, TrackSource::Device { device_id } if device_id == &stream_target)
                 || matches!(&spec.source, TrackSource::System if default_render.as_deref() == Some(stream_target.as_str()));
             let monitor_feeds_itself = matches!(&spec.source, TrackSource::Device { device_id } if device_id == &monitor_target)
@@ -326,12 +358,21 @@ mod imp {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let mix = client.GetMixFormat()?;
         let wf = *mix;
-        let float = if wf.wFormatTag == 0xFFFE {
+        let subtype = if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 {
             let ext = mix as *const WAVEFORMATEXTENSIBLE;
-            std::ptr::addr_of!((*ext).SubFormat).read_unaligned() == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+            let guid = std::ptr::addr_of!((*ext).SubFormat).read_unaligned();
+            if guid == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT { 3 }
+            else if guid == MFAudioFormat_PCM { 1 } else { 0 }
         } else {
-            wf.wFormatTag == 3
+            wf.wFormatTag
         };
+        let float = subtype == 3;
+        if !matches!((subtype, wf.wBitsPerSample), (1, 16 | 24 | 32) | (3, 32))
+            || wf.nChannels == 0 || wf.nSamplesPerSec == 0
+            || u32::from(wf.nBlockAlign) != u32::from(wf.nChannels) * u32::from(wf.wBitsPerSample / 8) {
+            CoTaskMemFree(Some(mix as *const std::ffi::c_void));
+            return Err(windows::core::Error::from_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT));
+        }
         let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, base, 1_000_000, 0, mix, None);
         CoTaskMemFree(Some(mix as *const std::ffi::c_void));
         r?;
@@ -497,7 +538,8 @@ mod imp {
             loop {
                 let packet = match self.ep.capture.GetNextPacketSize() {
                     Ok(p) => p,
-                    Err(_) => {
+                    Err(e) => {
+                        log::warn!("WASAPI GetNextPacketSize failed: {e}");
                         alive = false;
                         break;
                     }
@@ -509,12 +551,12 @@ mod imp {
                 let mut frames = 0u32;
                 let mut flags = 0u32;
                 let mut qpc_hns = 0u64;
-                if self
+                if let Err(e) = self
                     .ep
                     .capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc_hns))
-                    .is_err()
                 {
+                    log::warn!("WASAPI GetBuffer failed: {e}");
                     alive = false;
                     break;
                 }
@@ -525,14 +567,9 @@ mod imp {
                     stereo.resize(frames as usize * 2, 0.0);
                 } else if self.ep.float && self.ep.bits == 32 {
                     downmix(std::slice::from_raw_parts(data as *const f32, n), self.ep.channels, &mut stereo);
-                } else if self.ep.bits == 16 {
-                    let tmp: Vec<f32> = std::slice::from_raw_parts(data as *const i16, n)
-                        .iter()
-                        .map(|s| *s as f32 / 32768.0)
-                        .collect();
-                    downmix(&tmp, self.ep.channels, &mut stereo);
                 } else {
-                    stereo.resize(frames as usize * 2, 0.0);
+                    let bytes = std::slice::from_raw_parts(data, n * (self.ep.bits / 8) as usize);
+                    integer_pcm(bytes, self.ep.bits, self.ep.channels, &mut stereo);
                 }
                 let _ = self.ep.capture.ReleaseBuffer(frames);
                 if self.ep.rate != SAMPLE_RATE {
@@ -569,6 +606,17 @@ mod imp {
             }
             alive
         }
+    }
+
+    // WASAPI uses little-endian PCM. Valid bits in a wider container
+    // (e.g. 24 in 32) are left-aligned, so scale by the container width.
+    fn integer_pcm(bytes: &[u8], bits: u32, channels: u32, stereo: &mut Vec<f32>) {
+        let samples: Vec<f32> = bytes.chunks_exact((bits / 8) as usize).map(|s| {
+            let mut word = [0; 4];
+            word[4-s.len()..].copy_from_slice(s);
+            i32::from_le_bytes(word) as f32 / 2147483648.0
+        }).collect();
+        downmix(&samples, channels, stereo);
     }
 
     /// Any channel layout ➜ interleaved stereo.
@@ -936,6 +984,45 @@ mod imp {
         }
     }
 
+    #[test]
+    fn signed_integer_mic_formats() {
+        for bits in [16,24,32] {
+            let samples = [-1i32 << 31, -1 << 30, 0, 1 << 30, 0x7fff0000];
+            let mut raw = Vec::new();
+            for value in samples {
+                raw.extend_from_slice(&value.to_le_bytes()[4-bits as usize/8..]);
+            }
+            let mut out = vec![];
+            integer_pcm(&raw,bits,1,&mut out);
+            assert_eq!(out,vec![-1.,-1.,-0.5,-0.5,0.,0.,0.5,0.5,32767./32768.,32767./32768.]);
+        }
+        let mut out = vec![];
+        integer_pcm(&[1,0,0,255,255,255],24,2,&mut out);
+        assert_eq!(out,vec![1./8388608.,-1./8388608.]);
+    }
+
+    #[cfg(test)]
+    pub(crate) unsafe fn tones(bits: u32, index:u8) -> Vec<EncodedPacket> {
+        let enc = AacEncoder::new().unwrap();
+        let mut packets = vec![];
+        for block in 0..160 {
+            let mut raw = Vec::new();
+            for i in 0..1024 {
+                let phase = (block*1024+i) as f32 * (0.05 + index as f32*0.03);
+                let value = (phase.sin()*1073741824.) as i32;
+                raw.extend_from_slice(&value.to_le_bytes()[4-bits as usize/8..]);
+            }
+            let mut stereo = vec![];
+            integer_pcm(&raw,bits,1,&mut stereo);
+            let pcm: Vec<_> = stereo.into_iter().map(|s| (s*32767.) as i16).collect();
+            enc.encode(&pcm,block*1024*HNS_PER_SECOND/48000,|data,t,d| {
+                packets.push(EncodedPacket {track:TrackKind::Audio(index),pts_hns:t,duration_hns:d,
+                    data:data.into(),generation:1,keyframe:true});
+            }).unwrap();
+        }
+        packets
+    }
+
     // ---------------------------------------------------------- track loop
 
     fn label(spec: &TrackSpec) -> String {
@@ -951,14 +1038,14 @@ mod imp {
         stop: Arc<AtomicBool>,
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
-        status: Arc<Mutex<Option<String>>>,
+        health: Arc<TrackHealth>,
         stream: Option<Sender<StreamPacket>>,
         monitor: Option<Sender<StreamPacket>>,
     ) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-                *status.lock() = Some("Media Foundation failed to start".into());
+                *health.error.lock() = Some("Media Foundation failed to start".into());
                 CoUninitialize();
                 return;
             }
@@ -975,7 +1062,9 @@ mod imp {
             // packets line up with the first video frame.
             let mut pos = (clock.now_frame() - LATENCY_FRAMES).max(0) / FRAME * FRAME;
             let mut last_scan: Option<std::time::Instant> = None;
-            let mut reported = false;
+            let mic = matches!(spec.source, TrackSource::Mic | TrackSource::Input { .. });
+            let mut aac_failed = false;
+            let mut first_packet = true;
             let mut pcm: Vec<i16> = Vec::with_capacity(FRAME as usize * 2);
             let mut mix: Vec<f32> = vec![0.0; FRAME as usize * 2];
             let mut denoiser = if spec.noise_suppression && matches!(spec.source, TrackSource::Mic | TrackSource::Input { .. }) {
@@ -992,6 +1081,9 @@ mod imp {
                     let mut problem: Option<String> = None;
                     let now = clock.now_frame();
                     let add = |ep: Endpoint, pid: Option<u32>, exe: Option<String>, sources: &mut Vec<Source>| {
+                        if mic {
+                            log::info!("mic track {} opened: default={} rate={} channels={} bits={} float={}",index+1,matches!(spec.source,TrackSource::Mic),ep.rate,ep.channels,ep.bits,ep.float);
+                        }
                         let mut s = Source {
                             ep,
                             buf: Vec::new(),
@@ -1060,17 +1152,12 @@ mod imp {
                             Err(e) => problem = Some(format!("AAC-Encoder nicht verfügbar: {e}")),
                         }
                     }
-                    match problem {
-                        Some(msg) => {
-                            log::warn!("[clipify::audio] {msg}");
-                            *status.lock() = Some(msg);
-                            reported = true;
+                    let mut status = health.error.lock();
+                    if problem.is_some() || !aac_failed {
+                        if *status != problem {
+                            if let Some(msg) = &problem { log::warn!("track {}: {msg}",index+1); }
+                            *status = problem;
                         }
-                        None if reported => {
-                            *status.lock() = None;
-                            reported = false;
-                        }
-                        None => {}
                     }
                 }
 
@@ -1082,6 +1169,12 @@ mod imp {
                     // Loopback endpoints send nothing while nothing plays.
                     // Only then fill with silence, so a briefly late packet
                     // never gets cut against padding.
+                    if mic && s.last_data.elapsed() >= std::time::Duration::from_secs(3) {
+                        let msg = format!("{}: no microphone packets, reconnecting",spec.name);
+                        log::warn!("{msg}");
+                        *health.error.lock() = Some(msg);
+                        return false;
+                    }
                     if s.last_data.elapsed() >= std::time::Duration::from_millis(IDLE_MS) {
                         s.pad_to(target);
                         s.synced = false;
@@ -1124,7 +1217,16 @@ mod imp {
                         }
                         let pts = pos * HNS_PER_SECOND / SAMPLE_RATE as i64;
                         let gen = generation.load(Ordering::Acquire);
-                        let _ = enc.encode(&pcm, pts, |payload, t, d| {
+                        if mic { health.measure(&pcm); }
+                        let mut encode = || enc.encode(&pcm, pts, |payload, t, d| {
+                            if first_packet || aac_failed {
+                                log::info!("track {} AAC output ready", index+1);
+                                first_packet = false;
+                                if aac_failed && (!sources.is_empty() || matches!(spec.source,TrackSource::Apps{..})) {
+                                    aac_failed = false;
+                                    *health.error.lock() = None;
+                                }
+                            }
                             ring.lock().push(EncodedPacket {
                                 track: TrackKind::Audio(index),
                                 data: Arc::from(payload.into_boxed_slice()),
@@ -1134,6 +1236,20 @@ mod imp {
                                 generation: gen,
                             });
                         });
+                        #[cfg(test)]
+                        let result = if health.fail_next.swap(false,Ordering::Relaxed) {
+                            Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+                        } else { encode() };
+                        #[cfg(not(test))]
+                        let result = encode();
+                        if let Err(e) = result {
+                            let msg = format!("{}: AAC failed ({e}), retrying",spec.name);
+                            if !aac_failed { log::warn!("track {}: {msg}",index+1); }
+                            *health.error.lock() = Some(msg);
+                            aac_failed = true;
+                            health.peak.store(0,Ordering::Relaxed);
+                            encoder = None; // recreate on next scan, never spin per frame
+                        }
                     }
                     pos += FRAME;
                 }
@@ -1152,9 +1268,51 @@ mod imp {
     }
 }
 
+#[cfg(all(test,windows,not(feature="headless-sim")))]
+pub(crate) use imp::tones;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_meter_peaks_decay_and_silence() {
+        let meter = TrackHealth::new(TrackSource::Mic);
+        assert_eq!(meter.db(),-60.);
+        meter.measure(&[0,-16384]);
+        assert!((meter.db()+6.02).abs()<0.01);
+        meter.measure(&[i16::MIN]);
+        assert_eq!(meter.db(),0.);
+        for _ in 0..100 { meter.measure(&[0]); }
+        assert_eq!(meter.db(),-60.);
+    }
+
+    #[cfg(all(windows,not(feature="headless-sim")))]
+    #[test]
+    #[ignore="requires Windows AAC encoder"]
+    fn aac_failure_retries() {
+        use std::time::{Duration,Instant};
+        let source = TrackSource::Apps { apps: vec![] };
+        let health = Arc::new(TrackHealth::new(source.clone()));
+        health.fail_next.store(true,Ordering::Relaxed);
+        let spec = TrackSpec { source, name:"Test".into(),volume:100,noise_suppression:false,
+            send_to_monitor:false,monitor_volume:100,send_to_stream:false,stream_volume:100 };
+        let mut origin = 0;
+        unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&mut origin).unwrap(); }
+        let capture = AudioCapture::start(vec![spec],vec![Arc::new(AtomicU32::new(1000))],vec![health.clone()],
+            String::new(),String::new(),origin,Arc::new(Mutex::new(RollingRingBuffer::new(5,16))),
+            Arc::new(AtomicU32::new(1)),Arc::new(Mutex::new(None))).unwrap();
+        let deadline = Instant::now()+Duration::from_secs(6);
+        let mut observed = false;
+        while Instant::now() < deadline {
+            let err = health.error.lock().clone();
+            if err.as_deref().is_some_and(|s|s.contains("AAC failed")) { observed=true; }
+            if observed && err.is_none() { break; }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        capture.stop();
+        assert!(observed && health.error.lock().is_none());
+    }
 
     #[test]
     fn stream_mix_aligns_channels_and_releases_old_audio() {
@@ -1213,7 +1371,7 @@ mod imp {
         stop: Arc<AtomicBool>,
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
-        _status: Arc<Mutex<Option<String>>>,
+        _status: Arc<TrackHealth>,
         _stream: Option<Sender<StreamPacket>>,
         _monitor: Option<Sender<StreamPacket>>,
     ) {
