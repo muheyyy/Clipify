@@ -97,13 +97,13 @@ pub fn confirm(app: &mut App, ctx: &Context) {
     }
 }
 pub fn glow(ui: &Ui) {
-    let r = ui.max_rect().expand(24.);
+    let r = ui.max_rect();
     let tint = ui.visuals().selection.bg_fill;
     let theme = themes::current(ui);
     let mut mesh = Mesh::default();
     for (y, v) in [
-        (0., [0.26, 0.12, 0.045, 0.17]),
-        (0.18, [0.12, 0.05, 0.025, 0.09]),
+        (0., [0.0, 0.0, 0.0, 0.0]),
+        (0.18, [0.0, 0.1, 0.045, 0.0]),
         (0.55, [0., 0., 0., 0.]),
     ] {
         for (x, a) in [0., 0.34, 0.69, 1.].into_iter().zip(v) {
@@ -328,7 +328,7 @@ pub fn card(
             )
             .truncate(),
         );
-        info.add(Label::new(RichText::new(&c.title).strong().size(15.)).truncate());
+        info.add(Label::new(RichText::new(&c.title).font(FontId::new(15.,medium_family()))).truncate());
         info.add(
             Label::new(
                 RichText::new(format!(
@@ -420,6 +420,7 @@ mod tests {
     #[test]
     fn card_actions() {
         let ctx = Context::default();
+        setup_fonts(&ctx);
         let c = ClipMetadata {
             id: "1".into(),
             path: "test.mp4".into(),

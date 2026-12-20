@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+ <defs>
+  <linearGradient id="base" x2=".35" y2="1">
+   <stop stop-color="#202447"/><stop offset=".58" stop-color="#0d1026"/><stop offset="1" stop-color="#100922"/>
+  </linearGradient>
+  <linearGradient id="rim" x2=".4" y2="1">
+   <stop stop-color="#687ca2"/><stop offset=".5" stop-color="#242339"/><stop offset="1" stop-color="#413365"/>
+  </linearGradient>
+  <linearGradient id="arc" x1=".26" y1="0" x2=".65" y2="1">
+   <stop stop-color="#65fff6"/><stop offset=".31" stop-color="#26c2ff"/><stop offset=".61" stop-color="#5866ff"/><stop offset="1" stop-color="#b454ff"/>
+  </linearGradient>
+  <linearGradient id="fold" x1="0" y1="0" x2=".83" y2=".6">
+   <stop stop-color="#7540f6"/><stop offset="1" stop-color="#da8cff"/>
+  </linearGradient>
+  <linearGradient id="play" x2=".24" y2="1">
+   <stop stop-color="white"/><stop offset=".65" stop-color="#effaff"/><stop offset="1" stop-color="#b4daff"/>
+  </linearGradient>
+ </defs>
+ <rect x="5" y="5" width="502" height="502" rx="120" fill="url(#base)" stroke="url(#rim)" stroke-width="6"/>
+ <g transform="scale(1)">
+  <path fill="url(#arc)" d="M424 157 343 197A108 108 0 1 0 343 315L424 355A198 198 0 1 1 424 157Z"/>
+  <path fill="url(#fold)" d="M259 454 343 315 424 355Q372 448 259 454Z"/>
+  <path fill="#a2ffff" d="M259 58 343 197 424 157Q372 64 259 58Z"/>
+  <path fill="url(#play)" d="M218 188Q218 165 239 177L368 246Q386 256 368 266L239 335Q218 347 218 324Z"/>
+  <path id="shine" fill="#ffffff" opacity=".23" d="M229 180 345 243 239 226 218 268V188Q218 177 229 180Z"/>
+ </g>
+</svg>

@@ -6,6 +6,8 @@ use std::sync::Arc;
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Edit {
+    #[serde(skip_serializing_if="Option::is_none")]
+    game: Option<String>,
     names: Vec<String>,
     icons: Vec<usize>,
     start: f32,
@@ -16,8 +18,15 @@ struct Edit {
 fn side(path: &str) -> PathBuf {
     Path::new(path).with_extension("mp4.clipify.json")
 }
-pub fn remember(c: &ClipWriteResult) {
+pub fn load_game(path: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct LabelOnly { game: Option<String> }
+    let edit: LabelOnly = serde_json::from_slice(&fs::read(side(path)).ok()?).ok()?;
+    edit.game.filter(|s| foreground::valid_label(s))
+}
+pub fn remember(c: &ClipWriteResult, game: Option<String>) {
     let e = Edit {
+        game,
         names: c.audio_tracks.clone(),
         end: c.duration_seconds,
         ..Default::default()
@@ -40,6 +49,26 @@ fn kind(s: &str) -> usize {
     } else {
         4
     }
+}
+#[test]
+fn game_label_survives_trim_in_flat_library() {
+    let dir = std::env::temp_dir().join(format!("clipify-label-test-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let clip = ClipWriteResult {
+        path:dir.join("Replay.mp4").to_string_lossy().into_owned(), file_name:"Replay.mp4".into(),
+        duration_seconds:10.,size_bytes:0,flush_ms:0.,width:1920,height:1080,fps:60,
+        has_audio:false,audio_tracks:vec![]
+    };
+    remember(&clip,Some("VALORANT".into()));
+    let path=side(&clip.path);
+    let mut edit:Edit=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    edit.mark_in(2.);
+    fs::write(&path,serde_json::to_vec(&edit).unwrap()).unwrap();
+    assert_eq!(load_game(&clip.path).as_deref(),Some("VALORANT"));
+    fs::write(&path,b"{}").unwrap();
+    assert!(load_game(&clip.path).is_none());
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 fn color(i: usize) -> Color32 {
     rgb([0xff6666, 0x579fff, 0x42d98d, 0xff9a47, 0xa18aff][i.min(4)])
@@ -867,9 +896,9 @@ impl Editor {
                             let tint = color(self.edit.icons[i]);
                             let opacity = if self.solo == Some(i) { 1. } else { 0.55 };
                             let _card = Frame::new()
-                                .fill(settings::surface(ui))
+                                .fill(settings::surface(ui).lerp_to_gamma(tint,if self.solo==Some(i){0.13}else{0.045}))
                                 .stroke(Stroke::new(1_f32, tint.gamma_multiply(opacity)))
-                                .corner_radius(7)
+                                .corner_radius(10)
                                 .inner_margin(Margin::symmetric(7, 0))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());

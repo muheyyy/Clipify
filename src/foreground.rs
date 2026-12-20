@@ -1,35 +1,115 @@
-//! Foreground-window detection — powers the per-game capture profiles.
-//!
-//! Reads the executable of the window that currently owns focus. The UI polls
-//! this at a low rate (2 s) and, when auto-switch is enabled, applies the
-//! capture profile mapped to that game. The call is cheap (one window handle +
-//! one process query) so a poll every couple of seconds costs nothing.
+use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForegroundGame {
-    /// Lowercase executable name, e.g. "cs2.exe".
-    pub exe: String,
-    /// Window title, e.g. "Counter-Strike 2".
-    pub title: String,
+// Keep only the last game across a brief trip to the desktop or clip UI.
+#[derive(Default)]
+struct Recent(Option<(Instant, String)>);
+impl Recent {
+    fn update(&mut self, now: Instant, exe: Option<&str>, fullscreen: bool) -> Option<String> {
+        let stem = exe.unwrap_or_default().trim_end_matches(".exe");
+        let name = match stem {
+            "valorant-win64-shipping" => Some("VALORANT"),
+            "osu!" | "osu" => Some("osu!"),
+            "robloxplayerbeta" | "windows10universal" => Some("Roblox"),
+            "cs2" => Some("Counter-Strike 2"),
+            "league of legends" => Some("League of Legends"),
+            "fortniteclient-win64-shipping" => Some("Fortnite"),
+            "rocketleague" => Some("Rocket League"),
+            "detroitbecomehuman" => Some("Detroit Become Human"),
+            "raft" => Some("Raft"),
+            "rustclient" => Some("Rust"),
+            "r5apex" | "r5apex_dx12" => Some("Apex Legends"),
+            "gta5" | "gta5_enhanced" => Some("Grand Theft Auto V"),
+            "minecraft.windows" => Some("Minecraft"),
+            "overwatch" => Some("Overwatch"),
+            ""
+            | "explorer"
+            | "dwm"
+            | "steam"
+            | "steamwebhelper"
+            | "opera"
+            | "chrome"
+            | "firefox"
+            | "msedge"
+            | "brave"
+            | "spotify"
+            | "applicationframehost"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "taskmgr"
+            | "code"
+            | "vlc" => None,
+            n if n.starts_with("discord") || n.starts_with("clipify") => None,
+            n if fullscreen || n.ends_with("-win64-shipping") => {
+                Some(n.trim_end_matches("-win64-shipping"))
+            }
+            _ => None,
+        };
+        if let Some(name) = name.filter(|n| valid_label(n)) {
+            self.0 = Some((now, name.to_owned()));
+        }
+        self.0
+            .as_ref()
+            .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_secs(30))
+            .map(|(_, name)| name.clone())
+    }
 }
 
-/// Best-effort. Returns `None` only when nothing can be focused (lock screen,
-/// UAC secure desktop) or the query genuinely fails — never as the normal
-/// answer for a running game, see [`exe_name_for_pid`].
-#[cfg(all(windows, not(feature = "headless-sim")))]
-pub fn get_foreground_game() -> Option<ForegroundGame> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
-    let exe = foreground_exe()?;
-    unsafe {
+pub fn valid_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 120
+        && !s.ends_with(['.', ' '])
+        && !s
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
+pub fn activity() -> Option<String> {
+    static RECENT: std::sync::Mutex<Recent> = std::sync::Mutex::new(Recent(None));
+    let exe = foreground_exe();
+    #[cfg(all(windows, not(feature = "headless-sim")))]
+    let fullscreen = unsafe {
+        use windows::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
         let hwnd = GetForegroundWindow();
-        let mut title_buf = [0u16; 256];
-        let title_len = GetWindowTextW(hwnd, &mut title_buf);
-        let title = String::from_utf16_lossy(&title_buf[..title_len.max(0) as usize]);
-        Some(ForegroundGame { exe, title })
+        let mut r = RECT::default();
+        let mut m = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetWindowRect(hwnd, &mut r).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &mut m).as_bool()
+            && r.left <= m.rcMonitor.left
+            && r.top <= m.rcMonitor.top
+            && r.right >= m.rcMonitor.right
+            && r.bottom >= m.rcMonitor.bottom
+    };
+    #[cfg(any(not(windows), feature = "headless-sim"))]
+    let fullscreen = false;
+    RECENT
+        .lock()
+        .ok()?
+        .update(Instant::now(), exe.as_deref(), fullscreen)
+}
+
+#[test]
+fn recent_game_survives_alt_tab() {
+    let mut r = Recent::default();
+    let t = Instant::now();
+    assert_eq!(
+        r.update(t, Some("valorant-win64-shipping.exe"), false)
+            .as_deref(),
+        Some("VALORANT")
+    );
+    for app in ["discord.exe", "explorer.exe", "clipify-native.exe"] {
+        assert_eq!(r.update(t, Some(app), true).as_deref(), Some("VALORANT"));
     }
+    assert_eq!(r.update(t + Duration::from_secs(31), None, false), None);
+    assert_eq!(
+        r.update(t, Some("example.exe"), true).as_deref(),
+        Some("example")
+    );
+    assert!(!valid_label("../example"));
+    assert_eq!(r.update(t, Some("osu!.exe"), false).as_deref(), Some("osu!"));
+    assert_eq!(r.update(t, Some("robloxplayerbeta.exe"), false).as_deref(), Some("Roblox"));
 }
 
 /// Lowercase exe name of the foreground process, if any.
@@ -128,13 +208,6 @@ fn exe_name_for_pid(pid: u32) -> Option<String> {
             Some(exe)
         }
     }
-}
-
-/// Headless-sim / non-Windows builds have no focus to inspect; the bridge's
-/// browser fallback simulates a game cycling in the foreground instead.
-#[cfg(any(not(windows), feature = "headless-sim"))]
-pub fn get_foreground_game() -> Option<ForegroundGame> {
-    None
 }
 
 #[cfg(any(not(windows), feature = "headless-sim"))]

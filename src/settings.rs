@@ -17,9 +17,11 @@ fn tone(ui: &Ui, d: u32, l: u32) -> Color32 {
     panel.lerp_to_gamma(Color32::WHITE, (d & 255) as f32 / 410.)
 }
 pub(super) fn muted(ui: &Ui) -> Color32 {
+    if themes::current(ui)==themes::Theme::Slate {return rgb(0xa6b5d0);}
     tone(ui, 0xb6b6bc, 0x535f73)
 }
 pub(super) fn edge(ui: &Ui) -> Stroke {
+    if themes::current(ui)==themes::Theme::Slate {return Stroke::new(1_f32,rgb(0x343b50));}
     Stroke::new(1.0_f32, tone(ui, 0x282828, 0xd7dce6))
 }
 pub(super) fn surface(ui: &Ui) -> Color32 {
@@ -185,8 +187,10 @@ fn switch(ui: &mut Ui, v: &mut bool) {
             tone(ui, 0x444444, 0x939cae)
         },
     );
+    let t = ui.ctx().animate_bool(b.id,*v);
+    ui.painter().rect_stroke(r,11,Stroke::new(1_f32,Color32::from_white_alpha(55)),StrokeKind::Inside);
     ui.painter().circle_filled(
-        r.left_center() + vec2(if *v { 29. } else { 11. }, 0.),
+        r.left_center() + vec2(11.+18.*t, 0.),
         8.,
         Color32::WHITE,
     );
@@ -241,7 +245,7 @@ fn group(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(surface(ui))
         .stroke(edge(ui))
-        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius.nw.saturating_add(5))
         .inner_margin(Margin::symmetric(17, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -256,7 +260,7 @@ fn row(ui: &mut Ui, title: &str, hint: &str, width: f32, control: impl FnOnce(&m
     let p = ui.painter();
     let heading = p.layout(
         title.to_owned(),
-        FontId::proportional(14.),
+        FontId::new(14.,medium_family()),
         ui.visuals().strong_text_color(),
         available,
     );
@@ -330,23 +334,24 @@ impl App {
                 "Appearance",
             ]
         };
-        let small = ctx.screen_rect().width() < 980.;
-        let side = if small { 201. } else { 248. };
+        let small = ctx.screen_rect().width() < 1040.;
+        let side = if small { 190. } else { 222. };
+        let nav_height=((ctx.available_rect().height()-184.)/8.).clamp(25.,36.);
         SidePanel::left("nav")
             .exact_width(side)
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(if self.p.theme == themes::Theme::Light {
-                        rgb(0xe8ebf2)
-                    } else {
-                        self.p.theme.bar()
-                    })
-                    .inner_margin(Margin::symmetric(14, 17)),
-            )
+            .show_separator_line(false)
+            .frame(chrome::panel(ctx,self.p.theme,10,12))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.;
                 let w = ui.available_width();
+                ui.horizontal(|ui|{
+                    ui.add_space(6.);
+                    ui.strong(t("Settings","Einstellungen"));
+                });
+                ui.add_space(5.);
+                ui.separator();
+                ui.add_space(6.);
                 Frame::new()
                     .inner_margin(Margin::symmetric(9, 4))
                     .fill(ui.visuals().panel_fill)
@@ -364,14 +369,8 @@ impl App {
                             );
                         });
                     });
-                ui.add_space(21.);
-                ui.label(
-                    RichText::new(t("   CLIPIFY SETTINGS", "   EINSTELLUNGEN"))
-                        .size(10.)
-                        .extra_letter_spacing(1.1)
-                        .strong()
-                        .color(muted(ui)),
-                );
+                ui.add_space(7.);
+                ui.separator();
                 ui.add_space(7.);
                 let mut count = 0;
                 for (i, n) in names.iter().enumerate() {
@@ -395,7 +394,8 @@ impl App {
                         continue;
                     }
                     count += 1;
-                    let (r, b) = ui.allocate_exact_size(vec2(w, 36.), Sense::click());
+                    let (r, b) = ui.allocate_exact_size(vec2(w,nav_height), Sense::click());
+                    let b=b.on_hover_cursor(CursorIcon::PointingHand);
                     if b.clicked() {
                         self.section = i;
                     }
@@ -406,7 +406,7 @@ impl App {
                             r,
                             7,
                             if active {
-                                tone(ui, 0x1b1b1b, 0xd6dce8)
+                                ui.visuals().selection.bg_fill.gamma_multiply(0.13)
                             } else {
                                 tone(ui, 0x111111, 0xdfe4ed)
                             },
@@ -416,7 +416,9 @@ impl App {
                         ui.painter().circle_filled(r.right_center()-vec2(14.,0.),4.,rgb(0xff485c));
                     }
                     let c = if active {
-                        ui.visuals().strong_text_color()
+                        let accent=ui.visuals().selection.bg_fill;
+                        ui.painter().rect_filled(Rect::from_center_size(r.left_center()+vec2(2.,0.),vec2(3.,16.)),2,accent);
+                        accent.lerp_to_gamma(ui.visuals().strong_text_color(),0.24)
                     } else {
                         muted(ui)
                     };
@@ -442,12 +444,16 @@ impl App {
                     ui.weak(t("No matches", "Keine Treffer"));
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.strong(concat!("Clipify Native   v", env!("CARGO_PKG_VERSION")));
-                    ui.add_space(9.);
+                    ui.add_space(3.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.);
+                        ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .font(FontId::new(12., detail_family())).color(muted(ui)));
+                    });
                     ui.separator();
                 });
             });
-        CentralPanel::default().frame(Frame::central_panel(&ctx.style()).inner_margin(Margin::symmetric(if small{20}else{38},16))).show(ctx,|ui|{
+        CentralPanel::default().frame(chrome::panel(ctx,self.p.theme,if small{12}else{24},15)).show(ctx,|ui|{
 ui.spacing_mut().interact_size.y=if self.p.compact{26.}else{30.};
 ui.spacing_mut().button_padding=vec2(10.,6.);
 ui.visuals_mut().slider_trailing_fill=true;
@@ -456,7 +462,15 @@ ui.visuals_mut().handle_shape=style::HandleShape::Circle;
 ui.visuals_mut().widgets.inactive.bg_fill=tone(ui,0x292929,0xdde1eb);
 ui.visuals_mut().widgets.inactive.weak_bg_fill=tone(ui,0x191919,0xeff1f6);
 ui.visuals_mut().widgets.inactive.fg_stroke.color=tone(ui,0xf3f4fa,0x343849);
-ui.heading(RichText::new(names[self.section]).size(24.).strong());
+ui.horizontal(|ui|{
+    let (r,_)=ui.allocate_exact_size(vec2(32.,32.),Sense::hover());
+    let accent=ui.visuals().selection.bg_fill;
+    ui.painter().rect_filled(r,10,accent.gamma_multiply(0.13));
+    symbol(ui,self.section,r.center(),accent);
+    ui.heading(RichText::new(names[self.section]).font(FontId::new(21.,heading_family())).strong());
+});
+ui.add_space(5.);
+ui.separator();
 ui.add_space(6.);
 ScrollArea::vertical().id_salt(self.section).auto_shrink([false,false]).show(ui,|ui|{
 let margin=((ui.available_width()-882.)*0.5).max(0.);

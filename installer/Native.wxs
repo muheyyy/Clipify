@@ -15,7 +15,7 @@
               <Shortcut Id="Desktop" Directory="DesktopFolder" Name="Clipify Native" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Clipify.ico"/>
             </File>
             <File Source="LICENSE"/>
-            <File Source="assets\fonts\OFL.txt"/>
+            <File Source="assets\fonts\Inter-OFL.txt"/>
           </Component>
         </Directory>
       </Directory>

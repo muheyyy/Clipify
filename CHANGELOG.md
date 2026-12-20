@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.2.3 — Typography
+
+- Use Inter across the interface, with four weights for descriptions, labels, controls and headings.
+
+## 3.2.2 — Header
+
+- Keep the Clipify icon in the Windows title bar and remove the duplicate from the toolbar.
+
+## 3.2.1 — Settings navigation
+
+- Move the version to the settings sidebar and remove the duplicate header text and redundant shortcuts.
+- Highlight Settings on every settings page and click again to return to the previous view.
+
+## 3.2.0 — Library and settings
+
+- New Clipify icon, navigation rail, grouped capture controls and a Slate theme. Existing color preferences are preserved.
+- Save game labels alongside trim settings even when per-game folders are disabled. Keep the recent game for 30 seconds when switching windows.
+
 ## 3.1.1 — Microphone recovery
 
 - Use the recorder clock when a microphone supplies invalid or stale timestamps.

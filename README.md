@@ -6,7 +6,7 @@
 
 Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the replay, adjust game audio, voice chat, music and microphone levels separately, then export a clip to share.
 
-**[Download Clipify Native 3.1.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.1.1/Clipify-Native-3.1.1-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.1.1) · [Changelog](CHANGELOG.md)
+**[Download Clipify Native 3.2.3 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.2.3/Clipify-Native-3.2.3-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.2.3) · [Changelog](CHANGELOG.md)
 
 [Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
 
@@ -14,9 +14,13 @@ Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the repla
 
 ## Recording and appearance
 
+Open **Settings** using the sliders icon at the bottom left. Select **Appearance → Slate** for the new color theme. Upgrades keep your previous theme.
+
+Clipify saves game names with new clips even when per-game folders are off. It remembers the last detected game for 30 seconds when you switch windows.
+
 Choose Sage, Phoenix, Waylay, Jett or Tejo under **Settings → Capture → Sound effect**. Use **Preview** to check the volume.
 
-Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one of five themes and customize the accent color, spacing and thumbnail size.
+Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one of six themes and customize the accent color, spacing and thumbnail size.
 
 | Recording quality | Appearance |
 | --- | --- |
@@ -26,7 +30,7 @@ Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one 
 
 ## Get started
 
-1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.1.1-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.2.3-x64.msi** and open Clipify Native from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
 2. Open **Settings → Capture** to select a monitor and replay length. Choose your recording preset under **Quality**.
 3. Choose your sources under **Audio tracks**. For separate SteelSeries Sonar channels, select the individual outputs and disable any overlapping system mix to avoid doubled audio. Sonar routing must be active.
 4. Recording starts automatically on a fresh install. If recording is off, click **Start capture**. Press **Ctrl + Shift + F8** to save a clip or change the shortcut under **Hotkeys**.
@@ -78,4 +82,4 @@ cargo run --locked --release --example memory_probe
 
 ## Credits and licensing
 
-Clipify Native continues Clipify, which is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine and icon are adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Lato Regular and Bold are distributed under the [SIL Open Font License](assets/fonts/OFL.txt).
+Clipify Native continues Clipify, which is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine is adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Inter is bundled with the app. Inter and the previous Lato fonts are distributed under the [SIL Open Font License](assets/fonts/Inter-OFL.txt) ([Lato license](assets/fonts/OFL.txt)).

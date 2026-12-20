@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod art;
+mod chrome;
 mod feedback;
 mod gallery;
 mod startup;
@@ -123,6 +124,7 @@ fn track(name: String, source: TrackSource) -> TrackSpec {
 }
 impl Pref {
     fn first_install(&mut self) {
+        themes::select_theme(self, themes::Theme::Slate);
         self.auto = true;
         self.tray = true;
         self.auto_updates = true;
@@ -188,7 +190,7 @@ enum Job {
     Feedback(u8, bool, feedback::Sound),
     Run(Option<RecorderConfig>),
     Record(bool),
-    Save(Option<String>),
+    Save(Option<String>, bool),
     Gain(Vec<u32>),
     Quit,
 }
@@ -317,7 +319,7 @@ fn finish_recording(e: &CaptureEngine, session: &mut Option<recorder::SessionRec
     let full = s.overflow.load(std::sync::atomic::Ordering::Acquire);
     match e.finish_session(s) {
         Ok(c) => {
-            editor::remember(&c);
+            editor::remember(&c, foreground::activity());
             let _ = tx.send(Event::Saved(c.file_name));
             if full { let _ = tx.send(Event::Error("Recording stopped early. Disk writer fell behind.".into())); }
             !full
@@ -375,14 +377,14 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                 });
             }
             Ok(Job::Feedback(v, de, sound)) => feedback_settings = Some((v, de, sound)),
-            Ok(Job::Save(game)) => {
-                e.set_output_subfolder(game);
+            Ok(Job::Save(game, group)) => {
+                e.set_output_subfolder(if group { game.clone() } else { None });
                 let _ = tx.send(match e.flush_to_disk(None) {
                     Ok(c) => {
                         if let Some((v, de, sound)) = feedback_settings {
                             feedback::show(v, de, false, sound);
                         }
-                        editor::remember(&c);
+                        editor::remember(&c, game);
                         Event::Saved(c.file_name)
                     }
                     Err(err) => Event::Error(err.to_string()),
@@ -703,27 +705,28 @@ fn detail_family() -> FontFamily {
     FontFamily::Name("Detail".into())
 }
 
+fn medium_family() -> FontFamily {
+    FontFamily::Name("Inter Medium".into())
+}
+
+fn heading_family() -> FontFamily {
+    FontFamily::Name("Inter Bold".into())
+}
+
 fn setup_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
-    let mut regular = fonts.families[&FontFamily::Proportional].clone();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (name, bytes, family) in [
-        (
-            "Lato",
-            include_bytes!("../assets/fonts/Lato-Regular.ttf").as_slice(),
-            &mut regular,
-        ),
-        (
-            "Lato Bold",
-            include_bytes!("../assets/fonts/Lato-Bold.ttf").as_slice(),
-            fonts.families.get_mut(&FontFamily::Proportional).unwrap(),
-        ),
+        ("Inter Regular", include_bytes!("../assets/fonts/Inter-400.ttf").as_slice(), detail_family()),
+        ("Inter Medium", include_bytes!("../assets/fonts/Inter-500.ttf").as_slice(), medium_family()),
+        ("Inter SemiBold", include_bytes!("../assets/fonts/Inter-600.ttf").as_slice(), FontFamily::Proportional),
+        ("Inter Bold", include_bytes!("../assets/fonts/Inter-700.ttf").as_slice(), heading_family()),
     ] {
-        fonts
-            .font_data
-            .insert(name.into(), FontData::from_static(bytes).into());
-        family.insert(0, name.into());
+        fonts.font_data.insert(name.into(), FontData::from_static(bytes).into());
+        let mut list = fallback.clone();
+        list.insert(0, name.into());
+        fonts.families.insert(family, list);
     }
-    fonts.families.insert(detail_family(), regular);
     ctx.set_fonts(fonts);
     ctx.style_mut(|style| {
         style
@@ -744,10 +747,13 @@ impl App {
         let dir = self.p.cfg.output_dir.clone();
         let tx = self.events.clone();
         thread::spawn(move || {
-            let clips = library::scan_directory(&dir, true).unwrap_or_else(|e| {
+            let mut clips = library::scan_directory(&dir, true).unwrap_or_else(|e| {
                 let _ = tx.send(Event::Error(e.to_string()));
                 vec![]
             });
+            for clip in clips.iter_mut().filter(|c| c.game.is_none()) {
+                clip.game = editor::load_game(&clip.path);
+            }
             let _ = tx.send(Event::Library(clips));
         });
     }
@@ -761,9 +767,7 @@ impl App {
         }
     }
     fn save_clip(&self) {
-        let _ = self.tx.send(Job::Save(
-            (self.p.group && !self.activity.is_empty()).then(|| self.activity.clone()),
-        ));
+        let _ = self.tx.send(Job::Save(foreground::activity(), self.p.group));
     }
     fn gains(&self) -> Vec<u32> {
         self.p
@@ -814,8 +818,42 @@ impl App {
         };
         let muted = settings::muted(ui);
         gallery::glow(ui);
-        let width = ui.available_width();
         let accent = ui.visuals().selection.bg_fill;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if self.stars {
+                    t("Favorites", "Favoriten")
+                } else {
+                    t("All clips", "Alle Clips")
+                })
+                .font(FontId::new(24., heading_family()))
+                .strong(),
+            );
+            let n = if self.stars {
+                self.clips
+                    .iter()
+                    .filter(|c| self.p.stars.contains(&c.path))
+                    .count()
+            } else {
+                self.clips.len()
+            };
+            Frame::new()
+                .fill(accent.gamma_multiply(0.22))
+                .inner_margin(Margin::symmetric(8, 3))
+                .corner_radius(10)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(n.to_string()).size(12.).strong());
+                });
+        });
+        ui.label(RichText::new(t("Search your recordings or open a clip to trim, mix and share.",
+            "Durchsuche deine Aufnahmen oder öffne einen Clip zum Schneiden, Mischen und Teilen."))
+            .font(FontId::new(13.,detail_family())).color(muted));
+        ui.add_space(5.);
+        Frame::new().fill(settings::surface(ui)).stroke(settings::edge(ui)).corner_radius(15)
+            .inner_margin(10).show(ui,|ui|{
+        ui.set_width(ui.available_width());
+        let width=ui.available_width();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
             for (index, w) in [146., width - 146. - 124. - 117. - 140. - 32., 124., 117.,140.]
@@ -823,7 +861,7 @@ impl App {
                 .enumerate()
             {
                 let (r, res) = ui.allocate_exact_size(
-                    vec2(w, 66.),
+                    vec2(w, 58.),
                     if index == 1 {
                         Sense::hover()
                     } else {
@@ -834,7 +872,7 @@ impl App {
                 gallery::glass(
                     ui,
                     r,
-                    self.p.round + 10,
+                    self.p.round + 3,
                     res.hovered() && index != 1,
                     if index == 3 {
                         Some(if active {
@@ -882,7 +920,7 @@ impl App {
                         text(
                             r.left_center() + vec2(45., 0.),
                             Align2::LEFT_CENTER,
-                            t("Activity", "Aktivität"),
+                            if w < 215. { "" } else { t("Activity", "Aktivität") },
                             13.,
                             muted,
                         );
@@ -892,7 +930,7 @@ impl App {
                             &self.activity
                         };
                         let rect =
-                            Rect::from_min_max(r.min + vec2(109., 0.), r.max - vec2(12., 0.));
+                            Rect::from_min_max(r.min + vec2(if w < 215. { 42. } else { 109. }, 0.), r.max - vec2(12., 0.));
                         ui.new_child(
                             UiBuilder::new()
                                 .max_rect(rect)
@@ -970,37 +1008,12 @@ impl App {
                 }
             }
         });
-        ui.add_space(17.);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if self.stars {
-                    t("Favorites", "Favoriten")
-                } else {
-                    t("All clips", "Alle Clips")
-                })
-                .size(24.)
-                .strong(),
-            );
-            let n = if self.stars {
-                self.clips
-                    .iter()
-                    .filter(|c| self.p.stars.contains(&c.path))
-                    .count()
-            } else {
-                self.clips.len()
-            };
-            Frame::new()
-                .fill(accent.gamma_multiply(0.22))
-                .inner_margin(Margin::symmetric(8, 3))
-                .corner_radius(10)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(n.to_string()).size(12.).strong());
-                });
-        });
-        ui.add_space(10.);
+        ui.add_space(2.);
+        ui.separator();
+        ui.add_space(2.);
         ui.horizontal(|ui| {
             Frame::new()
-                .fill(settings::surface(ui))
+                .fill(ui.visuals().extreme_bg_color)
                 .stroke(settings::edge(ui))
                 .corner_radius(7)
                 .inner_margin(Margin::symmetric(10, 3))
@@ -1010,7 +1023,7 @@ impl App {
                         settings::symbol(ui, 8, r.center(), muted);
                         ui.add(
                             TextEdit::singleline(&mut self.query)
-                                .desired_width(if width < 900. { 145. } else { 190. })
+                                .desired_width((width-555.).max(105.))
                                 .frame(false)
                                 .hint_text(t("Search clips", "Clips suchen")),
                         );
@@ -1026,7 +1039,7 @@ impl App {
                 t("Oldest", "Älteste"),
                 t("Largest", "Größte"),
             ];
-            ComboBox::from_id_salt("sort")
+            ComboBox::from_id_salt("sort").width(97.)
                 .selected_text(sorts[self.sort])
                 .show_ui(ui, |ui| {
                     for (i, s) in sorts.iter().enumerate() {
@@ -1060,8 +1073,8 @@ impl App {
                 );
             });
         });
-        ui.add_space(10.);
-
+        });
+        ui.add_space(6.);
         let mut clips: Vec<_> = self
             .clips
             .iter()
@@ -1078,13 +1091,32 @@ impl App {
             clips.sort_by_key(|c| std::cmp::Reverse(c.size_bytes))
         }
         if clips.is_empty() {
-            ui.add_space(60.);
+            ui.add_space((ui.available_height()*0.32).min(100.));
             ui.vertical_centered(|ui| {
-                ui.weak(if self.scanning {
-                    t("Loading…", "Laden…")
+                let (r,_)=ui.allocate_exact_size(vec2(48.,48.),Sense::hover());
+                ui.painter().rect_filled(r,15,accent.gamma_multiply(0.14));
+                let searching=!self.query.is_empty();
+                if searching {
+                    settings::symbol(ui,8,r.center(),accent);
                 } else {
-                    t("No clips here yet", "Noch keine Clips")
+                    art::draw(ui,if self.stars {Icon::Star} else {Icon::Play},r.center(),accent);
+                }
+                ui.strong(if self.scanning {
+                    t("Loading…", "Laden…")
+                } else if searching {
+                    t("No matching clips","Keine passenden Clips")
+                } else if self.stars {
+                    t("No favorites yet","Noch keine Favoriten")
+                } else {
+                    t("No clips yet", "Noch keine Clips")
                 });
+                if !self.scanning {
+                    let hint=if searching { t("Try another game or clip name.","Versuche einen anderen Spiel- oder Clipnamen.").to_owned() }
+                    else if self.stars { t("Select the star on a clip to save it here.","Markiere einen Clip mit dem Stern.").to_owned() }
+                    else if active {format!("{}  {}", t("Save your first replay with","Speichere dein erstes Replay mit"),shell::shortcut(self.p.key))}
+                    else { t("Start capture to save your first replay.","Starte die Aufnahme für dein erstes Replay.").to_owned() };
+                    ui.label(RichText::new(hint).font(FontId::new(13.,detail_family())).color(muted));
+                }
             });
         }
         let gap = 16.;
@@ -1293,9 +1325,7 @@ impl eframe::App for App {
                 }
                 log(&format!("display refresh {epoch}, {} monitors",self.monitors.len()));
             }
-            if let Some(name) = foreground::foreground_exe().filter(|n| !n.starts_with("clipify")) {
-                self.activity = name.trim_end_matches(".exe").to_owned();
-            }
+            self.activity = foreground::activity().unwrap_or_default();
         }
         let [r, g, b] = self.p.accent;
         let accent = Color32::from_rgb(r, g, b);
@@ -1321,10 +1351,14 @@ impl eframe::App for App {
         }
         self.p.theme.apply(&mut v);
         ctx.data_mut(|d| d.insert_temp(Id::new("palette"), self.p.theme));
-        v.widgets.inactive.corner_radius = self.p.round.into();
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = self.p.round.into();
+        }
+        v.window_corner_radius = 14.into();
         v.selection.bg_fill = accent;
         v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
         ctx.set_visuals(v);
+        ctx.layer_painter(LayerId::background()).rect_filled(ctx.screen_rect(),0,self.p.theme.bar());
         ctx.style_mut(|s| {
             s.spacing.item_spacing = vec2(9., if self.p.compact { 4. } else { 8. });
             s.spacing.button_padding = vec2(12., 7.);
@@ -1337,20 +1371,16 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(10, 0))
                     .fill(self.p.theme.bar()),
             )
-            .exact_height(if self.editor.is_some() && !self.settings { 42. } else { 54. })
+            .exact_height(if self.editor.is_some() && !self.settings { 38. } else { 46. })
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(8.);
                     if self.recording && ui.button(RichText::new("■ REC").color(rgb(0xff5366))).on_hover_text(if de {"Stoppen und speichern"} else {"Stop and save"}).clicked() {
                         self.recording = false;
                         let _ = self.tx.send(Job::Record(false));
                     }
-                    ui.selectable_value(&mut self.settings, false, "Clips");
-                    ui.selectable_value(
-                        &mut self.settings,
-                        true,
-                        if de { "Einstellungen" } else { "Settings" },
-                    );
+                    if self.editor.is_some() && !self.settings && ui.button(if de {"Einstellungen"} else {"Settings"}).clicked() {
+                        self.settings = true;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.updates.badge(ui, de);
                         if settings::tool(ui, 4, false, if de { "Tastenkürzel" } else { "Hotkeys" })
@@ -1383,6 +1413,9 @@ impl eframe::App for App {
                 });
             });
         }
+        if self.editor.is_none() || self.settings {
+            chrome::rail(self, ctx);
+        }
         if self.settings {
             if let Some(e) = &self.editor {
                 e.pause()
@@ -1390,9 +1423,9 @@ impl eframe::App for App {
             self.options(ctx)
         } else {
             CentralPanel::default()
-                .frame(Frame::central_panel(&ctx.style()).inner_margin(
-                    if self.editor.is_some() { Margin::symmetric(12, 8) } else { Margin::same(24) }
-                ))
+                .frame(if self.editor.is_some() {
+                    Frame::central_panel(&ctx.style()).inner_margin(Margin::symmetric(12, 8))
+                } else { chrome::panel(ctx, self.p.theme, 20, 17) })
                 .show(ctx, |ui| {
                     if let Some(e) = &mut self.editor {
                         if e.show(ui, &mut self.p) {
@@ -1499,7 +1532,7 @@ fn preset_switch() {
             }
         }
     }
-    tx.send(Job::Save(None)).unwrap();
+    tx.send(Job::Save(None, false)).unwrap();
     loop {
         match rx.recv_timeout(Duration::from_secs(4)).unwrap() {
             Event::Saved(path) => {
@@ -1537,7 +1570,7 @@ fn session_controls() {
     tx.send(Job::Record(true)).unwrap();
     wait(true);
     thread::sleep(Duration::from_millis(1300));
-    tx.send(Job::Save(None)).unwrap();
+    tx.send(Job::Save(None, false)).unwrap();
     cfg.height = 720;
     tx.send(Job::Run(Some(cfg.clone()))).unwrap();
     wait(true);

@@ -211,22 +211,13 @@ unsafe fn popup(text: &str, id: usize) -> windows::core::Result<()> {
         bg,
     );
     let _ = DeleteObject(bg);
-    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    for (x, color) in [(45, 0xfcc871), (34, 0xfee8c5)] {
-        let b = CreateSolidBrush(COLORREF(color));
-        let prev = SelectObject(dc, b);
-        let _ = Polygon(
-            dc,
-            &[
-                POINT { x: 20, y: 15 },
-                POINT { x, y: 30 },
-                POINT { x: 20, y: 45 },
-            ],
-        );
-        SelectObject(dc, prev);
-        let _ = DeleteObject(b);
+    // Shared resource 1 contains the same 32px artwork used by the tray.
+    if let Ok(icon) = LoadIconW(
+        windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(),
+        PCWSTR(1usize as _),
+    ) {
+        let _ = DrawIconEx(dc, 16, 14, icon, 32, 32, 0, None, DI_NORMAL);
     }
-    SelectObject(dc, pen);
     let font = CreateFontW(-19, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
     let prev = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);

@@ -7,6 +7,7 @@ pub enum Theme {
     Aurora,
     Sunset,
     Light,
+    Slate,
 }
 impl Theme {
     pub fn palette(self) -> (Color32, Color32, [u8; 3], Color32) {
@@ -16,6 +17,7 @@ impl Theme {
             Self::Aurora => (0x031716, 0x0b302f, [23, 174, 144], 0x44a9ff),
             Self::Sunset => (0x200f1c, 0x412132, [232, 96, 98], 0xffac54),
             Self::Light => (0xf4f5f9, 0xffffff, [101, 87, 224], 0x9988ff),
+            Self::Slate => (0x11141d, 0x202431, [137, 147, 255], 0x64ceff),
         };
         (rgb(base), rgb(panel), accent, rgb(glow))
     }
@@ -52,6 +54,7 @@ fn volume_rail(theme: Theme) -> Color32 {
         Theme::Aurora => 0x628e89,
         Theme::Sunset => 0xa77b8d,
         Theme::Light => 0x818899,
+        Theme::Slate => 0x79849e,
     })
 }
 
@@ -78,7 +81,7 @@ fn volume_rails_contrast_with_all_panels() {
         let [r,g,b,_] = Rgba::from(c).to_array();
         0.2126*r + 0.7152*g + 0.0722*b
     };
-    for theme in [Theme::Oled,Theme::Midnight,Theme::Aurora,Theme::Sunset,Theme::Light] {
+    for theme in [Theme::Oled,Theme::Midnight,Theme::Aurora,Theme::Sunset,Theme::Light,Theme::Slate] {
         let a = luminance(volume_rail(theme));
         let b = luminance(theme.palette().1);
         assert!((a.max(b)+0.05)/(a.min(b)+0.05) >= 3.);
@@ -90,11 +93,12 @@ pub fn current(ui: &Ui) -> Theme {
         .data(|d| d.get_temp(Id::new("palette")).unwrap_or_default())
 }
 pub fn picker(ui: &mut Ui, p: &mut Pref) {
-    let gap = 10.;
-    let w = ((ui.available_width() - 4. * gap) / 5.).floor();
+    let gap = 6.;
+    let w = ((ui.available_width() - 5. * gap) / 6.).floor();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for (theme, name) in [
+            (Theme::Slate, "Slate"),
             (Theme::Oled, "OLED"),
             (Theme::Midnight, "Midnight"),
             (Theme::Aurora, "Aurora"),
@@ -147,10 +151,10 @@ pub fn picker(ui: &mut Ui, p: &mut Pref) {
                 inner.left_bottom() - vec2(0., 1.),
                 Align2::LEFT_BOTTOM,
                 name,
-                FontId::proportional(13.),
+                FontId::proportional(if w < 90. { 11. } else { 13. }),
                 fg,
             );
-            if active {
+            if active && w >= 94. {
                 pen.circle_filled(inner.right_bottom() - vec2(6., 9.), 4., accent);
             }
             pen.rect_stroke(
@@ -168,7 +172,7 @@ pub fn picker(ui: &mut Ui, p: &mut Pref) {
     ui.add_space(6.);
 }
 
-fn select_theme(p: &mut Pref, theme: Theme) {
+pub(super) fn select_theme(p: &mut Pref, theme: Theme) {
     p.accents.insert(p.theme as u8, p.accent);
     p.theme = theme;
     p.accent = p

@@ -273,13 +273,7 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
                     ctx.request_repaint();
                 }
                 3 => {
-                    let _ = jobs.send(super::Job::Save(if group {
-                        super::foreground::foreground_exe()
-                            .filter(|n| !n.starts_with("clipify") && n != "explorer.exe")
-                            .map(|n| n.trim_end_matches(".exe").to_owned())
-                    } else {
-                        None
-                    }));
+                    let _ = jobs.send(super::Job::Save(super::foreground::activity(), group));
                     ctx.request_repaint();
                 }
                 _ => {}
