@@ -191,7 +191,7 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
             .unwrap_or_default(),
             ..Default::default()
         };
-        for (i, v) in "Clipify Native".encode_utf16().enumerate() {
+        for (i, v) in "Clipify".encode_utf16().enumerate() {
             icon.szTip[i] = v;
         }
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));

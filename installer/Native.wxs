@@ -1,5 +1,5 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="*" Name="Clipify Native" Language="1033" Version="$(var.Version)" Manufacturer="Clipify" UpgradeCode="BCE8DEDC-EEFC-56E7-8A29-1B661B4F73F8">
+  <Product Id="*" Name="Clipify" Language="1033" Version="$(var.Version)" Manufacturer="Clipify" UpgradeCode="BCE8DEDC-EEFC-56E7-8A29-1B661B4F73F8">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"/>
     <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer Clipify version is already installed."/>
     <MediaTemplate EmbedCab="yes"/>
@@ -11,8 +11,8 @@
         <Directory Id="INSTALLDIR" Name="Clipify Native">
           <Component Id="Program" Guid="85F35862-0FA4-4B53-A2C1-C8B115038BE2" Win64="yes">
             <File Source="target\release\clipify-native.exe" Id="NativeExe" KeyPath="yes">
-              <Shortcut Id="Menu" Directory="ProgramMenuFolder" Name="Clipify Native" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Clipify.ico"/>
-              <Shortcut Id="Desktop" Directory="DesktopFolder" Name="Clipify Native" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Clipify.ico"/>
+              <Shortcut Id="Menu" Directory="ProgramMenuFolder" Name="Clipify" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Clipify.ico"/>
+              <Shortcut Id="Desktop" Directory="DesktopFolder" Name="Clipify" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="Clipify.ico"/>
             </File>
             <File Source="LICENSE"/>
             <File Source="assets\fonts\Inter-OFL.txt"/>
@@ -22,7 +22,7 @@
       <Directory Id="ProgramMenuFolder"/>
       <Directory Id="DesktopFolder"/>
     </Directory>
-    <Feature Id="Native" Title="Clipify Native" Level="1"><ComponentRef Id="Program"/></Feature>
+    <Feature Id="Native" Title="Clipify" Level="1"><ComponentRef Id="Program"/></Feature>
     <UIRef Id="WixUI_Minimal"/>
     <WixVariable Id="WixUILicenseRtf" Value="target\installer\license.rtf"/>
   </Product>

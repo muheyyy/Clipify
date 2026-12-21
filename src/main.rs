@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod art;
 mod chrome;
+mod idle;
 mod feedback;
 mod gallery;
 mod startup;
@@ -86,6 +87,8 @@ fn open(p: impl AsRef<std::path::Path>) {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Pref {
+    smart_idle: bool,
+    idle_minutes: u16,
     auto_updates: bool,
     start_minimized: bool,
     setup_pending: u8,
@@ -147,6 +150,8 @@ impl Default for Pref {
         Self {
             cfg,
             auto_updates: true,
+            smart_idle: true,
+            idle_minutes: 30,
             start_minimized: false,
             setup_pending: 0,
             save_volume: 65,
@@ -185,6 +190,8 @@ fn apply(c: &mut RecorderConfig, i: usize) {
     (c.height, c.target_fps, c.bitrate_kbps) = PRE[i];
 }
 enum Job {
+    Idle(bool),
+    StatsRead,
     #[cfg(all(test, feature = "headless-sim"))]
     Interrupt,
     Feedback(u8, bool, feedback::Sound),
@@ -338,15 +345,26 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     let mut recovery = Recovery::default();
     let mut next_report = Instant::now() + Duration::from_secs(30);
     let mut desired: Option<RecorderConfig> = None;
+    let mut idle_requested = false;
+    let mut paused = false;
+    let mut stats_pending = false;
 
     let mut feedback_settings = None;
     let mut mic_warning = false;
     let e = CaptureEngine::new();
     #[cfg(not(test))]
-    watchdog::spawn(e.progress_probe());
+    {
+        let probe = e.progress_probe();
+        watchdog::spawn(move || {
+            let (n, privacy) = probe();
+            (n, privacy || idle::PAUSED.load(std::sync::atomic::Ordering::Acquire))
+        });
+    }
     let mut pending: Option<(Instant, RecorderConfig)> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(Job::Idle(value)) => idle_requested=value,
+            Ok(Job::StatsRead) => { stats_pending=false; continue; }
             #[cfg(all(test, feature = "headless-sim"))]
             Ok(Job::Interrupt) => e.stop(),
             Ok(Job::Record(on)) => {
@@ -378,6 +396,10 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
             }
             Ok(Job::Feedback(v, de, sound)) => feedback_settings = Some((v, de, sound)),
             Ok(Job::Save(game, group)) => {
+                if paused {
+                    let _ = tx.send(Event::Error("Smart Idle · No replay buffered".into()));
+                    continue;
+                }
                 e.set_output_subfolder(if group { game.clone() } else { None });
                 let _ = tx.send(match e.flush_to_disk(None) {
                     Ok(c) => {
@@ -410,6 +432,34 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                 break;
             }
             _ => {}
+        }
+        // A manual stop always cancels automatic resume. Full sessions take priority.
+        let pause = desired.is_some() && idle_requested && !record && session.is_none();
+        if pause != paused {
+            if pause {
+                e.stop();
+                guard.clear();
+                recovery = Recovery::default();
+                log("Smart Idle: replay paused, capture resources released");
+            } else if let Some(cfg) = desired.clone() {
+                pending = Some((Instant::now(), cfg));
+                log("Smart Idle: resuming replay");
+            }
+            paused = pause;
+            #[cfg(not(test))]
+            idle::PAUSED.store(paused,std::sync::atomic::Ordering::Release);
+            stats_pending = false;
+        }
+        if paused {
+            pending = None;
+            if !stats_pending {
+                let mut s=e.stats();
+                s.state=EngineState::Paused;
+                s.last_error=None;
+                let _=tx.send(Event::Stats(s));
+                stats_pending=!cfg!(test);
+            }
+            continue;
         }
         let mut failure = None;
         if pending.as_ref().is_some_and(|(t, _)| Instant::now() >= *t) {
@@ -511,10 +561,14 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
                     },
                 );
         }
-        let _ = tx.send(Event::Stats(stats));
+        if !stats_pending {
+            let _ = tx.send(Event::Stats(stats));
+            stats_pending = !cfg!(test);
+        }
     }
 }
 struct App {
+    idle_config: Sender<Option<u16>>,
     recording: bool,
     worker_thread: Option<thread::JoinHandle<()>>,
     login_start: bool,
@@ -570,7 +624,7 @@ fn main() -> eframe::Result {
     if log::set_logger(&CaptureLog).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    log(&format!("Clipify Native v{} started",env!("CARGO_PKG_VERSION")));
+    log(&format!("Clipify v{} started",env!("CARGO_PKG_VERSION")));
     editor::cleanup();
     let opt = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -582,7 +636,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Clipify Native",
+        "Clipify",
         opt,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
@@ -646,6 +700,7 @@ fn main() -> eframe::Result {
             let minimized =
                 !safe && p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
             let mut a = App {
+                idle_config: idle::monitor(tx.clone(), p.smart_idle.then_some(p.idle_minutes)),
                 recording: false,
                 worker_thread: Some(worker_thread),
                 section: if p.setup_pending != 0 { 0 } else { 2 },
@@ -805,7 +860,9 @@ impl App {
         );
         let active =
             self.running && self.restart.is_none() && self.stats.state == EngineState::Buffering;
-        let state = if active {
+        let state = if self.running && self.stats.state == EngineState::Paused {
+            t("Idle", "Inaktiv")
+        } else if active {
             t("Running", "Läuft")
         } else if self.running {
             if self.stats.state == EngineState::Recovering {
@@ -1260,6 +1317,7 @@ impl eframe::App for App {
                 }
                 Event::Recording(on) => self.recording = on,
                 Event::Stats(s) => {
+                    let _ = self.tx.send(Job::StatsRead);
                     if s.audio_error.is_none() && self.stats.audio_error.as_ref() == Some(&self.notice) {
                         self.notice.clear();
                     }
@@ -1446,6 +1504,9 @@ impl eframe::App for App {
         }
         let json = |p: &Pref| serde_json::to_vec_pretty(p).unwrap();
         if json(&old) != json(&self.p) {
+            if (old.smart_idle,old.idle_minutes)!=(self.p.smart_idle,self.p.idle_minutes) {
+                let _=self.idle_config.send(self.p.smart_idle.then_some(self.p.idle_minutes));
+            }
             if let Err(err) = fs::write(home().join("settings.json"), json(&self.p)) {
                 self.notice = err.to_string()
             }
@@ -1547,6 +1608,16 @@ fn preset_switch() {
     handle.join().unwrap();
 }
 
+#[test]
+fn smart_idle_defaults_and_opt_out() {
+    let legacy: Pref = serde_json::from_str("{}").unwrap();
+    assert!(legacy.smart_idle);
+    assert_eq!(legacy.idle_minutes, 30);
+    let saved: Pref = serde_json::from_str(r#"{"smart_idle":false,"idle_minutes":15}"#).unwrap();
+    assert!(!saved.smart_idle);
+    assert_eq!(saved.idle_minutes, 15);
+}
+
 #[cfg(all(test, feature = "headless-sim"))]
 #[test]
 fn session_controls() {
@@ -1569,6 +1640,7 @@ fn session_controls() {
     tx.send(Job::Run(Some(cfg.clone()))).unwrap();
     tx.send(Job::Record(true)).unwrap();
     wait(true);
+    tx.send(Job::Idle(true)).unwrap();
     thread::sleep(Duration::from_millis(1300));
     tx.send(Job::Save(None, false)).unwrap();
     cfg.height = 720;
@@ -1608,12 +1680,19 @@ fn automatic_restart() {
     };
     tx.send(Job::Run(Some(cfg))).unwrap();
     wait(EngineState::Buffering);
+    tx.send(Job::Idle(true)).unwrap();
+    wait(EngineState::Paused);
+    tx.send(Job::Idle(false)).unwrap();
+    wait(EngineState::Buffering);
     tx.send(Job::Interrupt).unwrap();
     wait(EngineState::Recovering);
     wait(EngineState::Buffering);
     tx.send(Job::Interrupt).unwrap();
     wait(EngineState::Recovering);
+    tx.send(Job::Idle(true)).unwrap();
+    wait(EngineState::Paused);
     tx.send(Job::Run(None)).unwrap();
+    tx.send(Job::Idle(false)).unwrap();
     wait(EngineState::Idle);
     let until = Instant::now() + Duration::from_secs(7);
     while Instant::now() < until {

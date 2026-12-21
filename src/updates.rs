@@ -222,7 +222,7 @@ impl Updates {
             });
             ui.add_space(8.);
             if let State::Available(v) | State::Ready(v) = &self.state {
-                ui.strong(format!("Clipify Native   v{VERSION}   →   v{v}"));
+                ui.strong(format!("Clipify   v{VERSION}   →   v{v}"));
             }
             ui.add_space(8.);
             install = self.controls(ui, de);
@@ -233,7 +233,7 @@ impl Updates {
         install
     }
     pub fn ui(&mut self, ui: &mut Ui, de: bool) -> bool {
-        ui.label(format!("Clipify Native  v{VERSION}"));
+        ui.label(format!("Clipify  v{VERSION}"));
         self.controls(ui, de)
     }
     fn controls(&mut self, ui: &mut Ui, de: bool) -> bool {

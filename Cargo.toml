@@ -1,6 +1,6 @@
 [package]
 name="clipify-native"
-version="3.2.3"
+version="3.2.4"
 edition="2021"
 license="MIT"
 [dependencies]
@@ -36,6 +36,8 @@ rodio = { version = "0.20", default-features = false, features = ["mp3"] }
 version = "0.58.0"
 features = [
     "implement",
+    "Media_Control", "Foundation_Collections", "Win32_System_RemoteDesktop",
+    "Win32_UI_Input_XboxController",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",

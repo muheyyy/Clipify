@@ -9,9 +9,9 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "FileDescription", "Clipify Native"
+   VALUE "FileDescription", "Clipify"
    VALUE "FileVersion", APP_VERSION
-   VALUE "ProductName", "Clipify Native"
+   VALUE "ProductName", "Clipify"
    VALUE "ProductVersion", APP_VERSION
    VALUE "OriginalFilename", "clipify-native.exe"
   END

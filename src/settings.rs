@@ -384,7 +384,7 @@ impl App {
                             "mic sonar mix mikrofon audio stream",
                             "shortcut keys speichern",
                             "folder path ordner spiel",
-                            "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert",
+                            "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert smart idle pause inaktivität ruhemodus",
                             "color theme design farbe vorschau"
                         ][i]
                     )
@@ -602,16 +602,27 @@ row(ui,t("Start minimized to tray","Im Infobereich starten"),t("Hide the window 
     ui.add_enabled_ui(self.login_start,|ui|switch(ui,&mut self.p.start_minimized));
 });
 });
+caption(ui,"Smart Idle");
+group(ui,|ui|{
+row(ui,t("Pause replay when idle","Replay bei Inaktivität pausieren"),t("Clears the replay on lock or inactivity. Full recordings continue.","Leert den Puffer bei Sperre oder Inaktivität. Manuelle Aufnahmen laufen weiter."),40.,|ui|switch(ui,&mut self.p.smart_idle));
+row(ui,t("Idle timeout","Wartezeit"),t("Media playback, fullscreen apps and controller input keep capture active.","Medien, Vollbild und Controller halten die Aufnahme aktiv."),120.,|ui|{
+    ui.add_enabled_ui(self.p.smart_idle,|ui|{
+        ComboBox::from_id_salt("smart_idle_time").width(110.).selected_text(format!("{} min",self.p.idle_minutes)).show_ui(ui,|ui|{
+            for n in [5,10,15,30,60] {ui.selectable_value(&mut self.p.idle_minutes,n,format!("{n} min"));}
+        });
+    });
+});
+});
 caption(ui,"Updates");
 group(ui,|ui|{
 row(ui,t("Automatic update checks","Automatische Update-Suche"),t("Check GitHub at startup and every six hours.","Beim Start und alle sechs Stunden auf GitHub prüfen."),40.,|ui|switch(ui,&mut self.p.auto_updates));
 if self.updates.ui(ui,de){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}
 });
-caption(ui,"Clipify Native");group(ui,|ui|{
+caption(ui,"Clipify");group(ui,|ui|{
 row(ui,t("Diagnostics","Diagnose"),&format!("{:.1} fps   ·   {} {}",self.stats.capture_fps,self.stats.dropped_frames,t("frames dropped","verworfene Bilder")),146.,|ui|{if ui.button(t("Open logs","Protokolle öffnen")).clicked(){open(home())}});
 row(ui,t("Memory usage","Arbeitsspeicher"),t("Total RAM includes the replay buffer.","Der Replay-Puffer ist im Gesamtwert enthalten."),230.,|ui|{ui.label(format!("{} MiB  ·  {} MiB {}",self.stats.process_rss_bytes>>20,self.stats.ring_bytes>>20,t("replay","Puffer")));});
 row(ui,t("Close to system tray","Im Infobereich behalten"),t("Keep recording when you close the window.","Beim Schließen weiter aufnehmen."),40.,|ui|switch(ui,&mut self.p.tray));});
-ui.add_space(10.);if ui.button(RichText::new(t("Quit Clipify Native","Clipify Native beenden")).color(tone(ui,0xff8585,0xb82b33))).clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}},
+ui.add_space(10.);if ui.button(RichText::new(t("Quit Clipify","Clipify beenden")).color(tone(ui,0xff8585,0xb82b33))).clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}},
 _=>{caption(ui,t("Theme","Design"));themes::picker(ui,&mut self.p);group(ui,|ui|{
 
 row(ui,t("Accent color","Akzentfarbe"),t("Buttons, switches and trim markers.","Schaltflächen, Schalter und Schnittmarken."),206.,|ui|{for col in [[141,123,255],[66,154,255],[36,182,144],[246,135,72],[236,99,137]]{let (r,b)=ui.allocate_exact_size(vec2(25.,26.),Sense::click());ui.painter().circle_filled(r.center(),9.,Color32::from_rgb(col[0],col[1],col[2]));if col==self.p.accent{ui.painter().circle_stroke(r.center(),11.5,Stroke::new(1.5_f32,muted(ui)));}if b.clicked(){self.p.accent=col;}}ui.color_edit_button_srgb(&mut self.p.accent);});

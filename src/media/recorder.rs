@@ -175,6 +175,7 @@ impl Default for RecorderConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum EngineState {
     Idle,
+    Paused,
     Starting,
     Buffering,
     Flushing,
@@ -864,7 +865,10 @@ impl CaptureEngine {
         self.shared.running.store(false, Ordering::Release);
         self.track_health.lock().clear();
         self.shared.set_state(EngineState::Idle);
-        self.shared.ring.lock().clear();
+        let mut ring = self.shared.ring.lock();
+        ring.clear();
+        ring.video.shrink_to_fit();
+        ring.audio.shrink_to_fit();
     }
 
     pub fn set_buffer_seconds(&self, seconds: u32) {

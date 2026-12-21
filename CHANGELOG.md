@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.4 — Smart Idle
+
+- Clipify Native is now called Clipify. Existing settings and clip folders stay in place.
+
+- Smart Idle is on by default for new setups. It pauses replays on lock or after 30 minutes of inactivity. Change it in System. Full recordings continue. Pausing discards the unsaved replay.
+- Fullscreen apps, media playback, audio output and controller input can keep replay capture active.
+- Release replay queue capacity on stop and limit pending recorder status updates while the UI is hidden.
+
 ## 3.2.3 — Typography
 
 - Use Inter across the interface, with four weights for descriptions, labels, controls and headings.
