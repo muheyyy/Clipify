@@ -4,61 +4,64 @@
 
 # Clipify
 
-Save the last few seconds of gameplay with **Ctrl + Shift + F8**. Trim the replay, adjust game audio, voice chat, music and microphone levels separately, then export a clip to share.
+Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
 **[Download Clipify 3.2.4 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.2.4/Clipify-Native-3.2.4-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.2.4) · [Changelog](CHANGELOG.md)
 
-[Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
+![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-![Clipify Native clip library with recording status, search and favorites](assets/screenshots/clips.png)
+## Save your first clip
 
-## Recording and appearance
+1. **Install Clipify.** Run the Windows x64 MSI and open **Clipify** from Start. On a fresh install, replay capture starts automatically. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+2. **Choose what to capture.** Click the sliders at the bottom left. In **Settings → Capture**, choose your monitor and how much history to keep, from **5 seconds to 10 minutes**.
+3. **Check your sound.** In **Audio tracks**, add your playback devices and microphone. Speak and check the live microphone meter before you play.
+4. **Save a replay.** Once the library shows **Running**, press **Ctrl + Shift + F8** or click **Save clip**. Change the shortcut under **Hotkeys**. Use **Folder** to find the original MP4.
 
-**Smart Idle** is on by default. Change the 30-minute timeout or disable it under **Settings → System**. Locking Windows or going idle clears the unsaved replay and pauses capture until you return. Full recordings continue. Media playback, audio output, fullscreen apps and controller input can keep replay capture active.
+> **Using SteelSeries Sonar?** Route your apps to different Sonar channels first. For example, send VALORANT to Gaming, Discord to Chat and Spotify to Media. In Clipify, add those outputs and the Sonar microphone individually. Keep Sonar routing active and disable any system mix that captures the same audio twice.
 
-Open **Settings** using the sliders icon at the bottom left. Select **Appearance → Slate** for the new color theme. Upgrades keep your previous theme.
+## Trim, mix and share
 
-Clipify saves game names with new clips even when per-game folders are off. It remembers the last detected game for 30 seconds when you switch windows.
+![Clipify editor with a selected 35-second range and separate Media, Gaming, Chat and Microphone controls](assets/screenshots/editor.png)
 
-Choose Sage, Phoenix, Waylay, Jett or Tejo under **Settings → Capture → Sound effect**. Use **Preview** to check the volume.
+- **Trim** with **Mark in** and **Mark out** in half-second steps. Start playback inside the selection to stop at the end marker. Click beyond it to review the rest of the clip.
+- **Mix** each track with its own volume slider. Use **M** to mute a track or **S** to hear it alone. For example, mute music while keeping game audio and voice chat.
+- **Save selection** remembers the trim without cutting the original. **Export & share** creates a temporary MP4. Choose a target size for sharing and copy the export somewhere permanent if you want to keep it.
 
-Choose a preset or set your resolution, frame rate, bitrate and codec. Pick one of six themes and customize the accent color, spacing and thumbnail size.
+## Recording quality and appearance
 
-| Recording quality | Appearance |
+| Quality | Appearance |
 | --- | --- |
-| [![Quality settings with H.264 and 1080p selected](assets/screenshots/quality.png)](assets/screenshots/quality.png) | [![OLED, Midnight, Aurora, Sunset and Light themes](assets/screenshots/appearance.png)](assets/screenshots/appearance.png) |
+| [![Quality settings showing 1080p, 60 fps, H.264 and the NVIDIA encoder](assets/screenshots/quality.png)](assets/screenshots/quality.png) | [![Appearance settings showing Slate with orange accents and five other themes](assets/screenshots/appearance.png)](assets/screenshots/appearance.png) |
+| Pick **Low**, **Medium**, **High** or **Ultra**, or set resolution, bitrate and 30, 60 or 120 fps yourself. H.264 works on more devices. HEVC can save space. | Choose **Slate**, **OLED**, **Midnight**, **Aurora**, **Sunset** or **Light**. Adjust the accent color, spacing, corners and thumbnail size. |
 
-**Already using Clipify Native?** Go to **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown.
+Save any replay you want to keep before changing quality. Capture restarts after three seconds. To hear when a clip saves, choose one of five sounds under **Settings → Capture** and use **Preview** to adjust the volume.
 
-## Get started
+## Smart Idle and background recording
 
-1. Save your replay and quit Clipify, including any tray instance. Run **Clipify-Native-3.2.4-x64.msi** and open Clipify from Start. The installer replaces earlier Clipify MSI installations. A manually extracted portable copy remains separate. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
-2. Open **Settings → Capture** to select a monitor and replay length. Choose your recording preset under **Quality**.
-3. Choose your sources under **Audio tracks**. For separate SteelSeries Sonar channels, select the individual outputs and disable any overlapping system mix to avoid doubled audio. Sonar routing must be active.
-4. Recording starts automatically on a fresh install. If recording is off, click **Start capture**. Press **Ctrl + Shift + F8** to save a clip or change the shortcut under **Hotkeys**.
-5. Open a clip in **Clips** to edit it. On first launch, Native uses your old Clipify library when the configured folder exists. Existing Native settings take priority. For a fresh install the library is in `%USERPROFILE%\Videos\Clipify Native`.
+**New in 3.2.4** · Smart Idle pauses replay capture when you lock Windows or after **30 minutes** of inactivity. It resumes when you return. Media playback, audio output, fullscreen apps and controller input can keep capture active. Change the timeout or turn Smart Idle off under **Settings → System**.
 
-## Startup and system tray
+> **Pausing clears the unsaved replay.** Saved clips stay on disk, and Smart Idle leaves full recordings running.
 
-On a fresh install, Clipify starts recording when opened, keeps recording when closed to the tray and checks for updates automatically. Red dots mark **Capture**, **Quality**, **Audio tracks** and **System** until you visit each section. Upgrading preserves your current settings.
+On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. To run at sign-in, enable **Start with Windows** under **System**. Choose **Start minimized to tray** to keep the window hidden.
 
-To launch Clipify at sign-in, enable **Settings → System → Start with Windows**. Turn on **Start minimized to tray** to keep the window hidden at sign-in. Opening Clipify manually still shows the window.
+## Updating to 3.2.4
 
-Enable **Settings → System → Close to system tray** to keep recording after closing the window. Left-click the tray icon or launch Clipify again to reopen it. Right-click for **Open Clipify**, **Settings**, **Save clip**, or **Quit Clipify**.
+**Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 
-Quitting clears the unsaved replay buffer. Save any moment you want to keep first. If capture is interrupted, Clipify attempts to reconnect. The buffer may need to refill.
+- **From 3.x**, open **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown. Automatic checks run at startup and every six hours by default.
+- **From 2.x**, save your replay, quit the tray app and run the Windows MSI once. The installer replaces earlier MSI installations. Portable copies remain separate.
+- **Manual downloads** only need the MSI. The in-app updater uses the accompanying signature file to verify the version and installer before running it.
 
-## Updates
-
-Clipify 2.x users need to download the Native installer once. In Native, open **Settings → System → Updates**. By default the app checks GitHub at startup and every six hours. A newer stable release adds an **Update** button in the header. Download it inside Clipify, save any unsaved replay, then choose **Install and restart**. Windows may ask for administrator approval.
-
-Clipify verifies a detached signature over the version and MSI before installation. If installation fails, check the update.log and native.log files in the Clipify Native folder under Local AppData.
+[Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
 
 ## Troubleshooting
 
-- If the shortcut is already taken, choose a different combination in **Hotkeys**.
-- If the tray icon is hidden, check the Windows notification area overflow.
-- Settings and the diagnostic log are stored in `%LOCALAPPDATA%\Clipify Native`. Review `native.log` for personal paths before sharing it with a bug report.
+| Problem | What to check |
+| --- | --- |
+| A shortcut does nothing | Choose an unused combination in **Settings → Hotkeys**. |
+| Capture stopped after a display change | Clipify tries to reconnect automatically. Wait for **Running** and allow the replay buffer to refill. |
+| Clips seem to be missing | Click **Folder** in the library. New installations normally use `%USERPROFILE%\Videos\Clipify Native`. |
+| An update or recording failed | Check `update.log` or `native.log` in `%LOCALAPPDATA%\Clipify Native`. Remove personal paths before sharing logs in a [bug report](https://github.com/muheyyy/Clipify/issues/new). |
 
 ## Build and test
 
@@ -84,4 +87,4 @@ cargo run --locked --release --example memory_probe
 
 ## Credits and licensing
 
-Clipify Native continues Clipify, which is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine is adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Inter is bundled with the app. Inter and the previous Lato fonts are distributed under the [SIL Open Font License](assets/fonts/Inter-OFL.txt) ([Lato license](assets/fonts/OFL.txt)).
+Clipify 3.x was previously called Clipify Native. The original Clipify is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine is adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Inter is bundled with the app. Inter and the previous Lato fonts are distributed under the [SIL Open Font License](assets/fonts/Inter-OFL.txt) ([Lato license](assets/fonts/OFL.txt)).
