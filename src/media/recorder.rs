@@ -135,6 +135,8 @@ pub struct RecorderConfig {
     pub bitrate_kbps: u32,
     pub codec: Codec,
     pub monitor_index: u32,
+    #[serde(default)]
+    pub monitor_id: Option<String>,
     #[serde(skip)]
     pub prefer_duplication: bool,
     #[serde(skip)]
@@ -160,6 +162,7 @@ impl Default for RecorderConfig {
             bitrate_kbps: 12_000,
             codec: Codec::H264,
             monitor_index: 0,
+            monitor_id: None,
             prefer_duplication: false,
             display_name: None,
             audio_tracks: Vec::new(),
@@ -1254,9 +1257,9 @@ mod win {
     impl GraphicsStack {
         #[cfg(test)]
         pub fn create(monitor_index: u32) -> RResult<Self> {
-            Self::open(monitor_index, None, false)
+            Self::open(monitor_index, None, None, false)
         }
-        fn open(monitor_index: u32, name: Option<&str>, duplication: bool) -> RResult<Self> {
+        fn open(monitor_index: u32, name: Option<&str>, pinned: Option<&str>, duplication: bool) -> RResult<Self> {
             unsafe {
                 log::info!("DXGI enumerating monitor={monitor_index} display={name:?} duplication={duplication}");
                 let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(hr)?;
@@ -1287,7 +1290,9 @@ mod win {
                         if let Ok(desc) = output.GetDesc() {
                             let id = String::from_utf16_lossy(&desc.DeviceName);
                             let id = id.trim_end_matches('\0');
-                            if desc.AttachedToDesktop.as_bool() && name.map_or(flat == monitor_index, |n| n == id) {
+                            if desc.AttachedToDesktop.as_bool() && matches_monitor(
+                                pinned, monitor_path(&desc.DeviceName).as_deref(),
+                                name.map_or(flat == monitor_index, |n| n == id)) {
                                 let r = desc.DesktopCoordinates;
                                 log::info!("display {id} {}x{} vendor={:04x} device={:04x} creating D3D11",r.right-r.left,r.bottom-r.top,adesc.VendorId,adesc.DeviceId);
                                 return Self::build(&adapter, &adesc, &output, duplication);
@@ -2493,7 +2498,7 @@ mod win {
                 if epoch != display_epoch() || shared.stop_requested.load(Ordering::Acquire) { continue; }
             }
             // ---------------- build (or rebuild) the graphics stack -------
-            let gfx = match GraphicsStack::open(cfg.monitor_index, cfg.display_name.as_deref(), duplicate) {
+            let gfx = match GraphicsStack::open(cfg.monitor_index, cfg.display_name.as_deref(), cfg.monitor_id.as_deref(), duplicate) {
                 Ok(g) => g,
                 Err(e) => {
                     shared.recover(format!("capture device: {e}"));
@@ -3127,6 +3132,7 @@ fn set_thread_priority_above_normal() {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
+    pub device_id: Option<String>,
     pub index: u32,
     pub name: String,
     pub width: u32,
@@ -3139,6 +3145,117 @@ pub struct MonitorInfo {
 static DISPLAY_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn display_changed() { DISPLAY_EPOCH.fetch_add(1, Ordering::Release); }
 pub fn display_epoch() -> u32 { DISPLAY_EPOCH.load(Ordering::Acquire) }
+
+// Never fall back to a reused display number while the pinned screen is absent.
+fn matches_monitor(pinned: Option<&str>, current: Option<&str>, legacy: bool) -> bool {
+    pinned.map_or(legacy, |id| current == Some(id))
+}
+
+impl RecorderConfig {
+    pub fn selected_monitor(&self, m: &MonitorInfo) -> bool {
+        matches_monitor(self.monitor_id.as_deref(), m.device_id.as_deref(),
+            self.display_name.as_ref().map_or(self.monitor_index == m.index, |n| n == &m.name))
+    }
+
+    pub fn select_monitor(&mut self, m: &MonitorInfo) {
+        self.monitor_index = m.index;
+        self.monitor_id = m.device_id.clone();
+        self.display_name = Some(m.name.clone());
+    }
+
+    pub fn refresh_monitor(&mut self, monitors: &[MonitorInfo]) {
+        if let Some(m) = monitors.iter().find(|m| self.selected_monitor(m)) {
+            self.select_monitor(m);
+        }
+    }
+}
+
+#[cfg(all(windows, not(feature = "headless-sim")))]
+fn monitor_path(name: &[u16; 32]) -> Option<String> {
+    use windows::Win32::Devices::Display::*;
+    fn text(s: &[u16]) -> String {
+        String::from_utf16_lossy(s.split(|c| *c == 0).next().unwrap_or_default()).to_ascii_lowercase()
+    }
+    let (mut n, mut m) = (0, 0);
+    unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n, &mut m).ok().ok()?;
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); m as usize];
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n, paths.as_mut_ptr(), &mut m, modes.as_mut_ptr(), None).ok().ok()?;
+        for path in paths.iter().take(n as usize) {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of_val(&source) as u32,
+                adapterId: path.sourceInfo.adapterId, id: path.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 || text(&source.viewGdiDeviceName) != text(name) {
+                continue;
+            }
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: size_of_val(&target) as u32,
+                adapterId: path.targetInfo.adapterId, id: path.targetInfo.id,
+            };
+            let result = DisplayConfigGetDeviceInfo(&mut target.header);
+            #[cfg(test)]
+            println!("display {} target {} result {} path present {}",text(name),path.targetInfo.id,result,target.monitorDevicePath[0]!=0);
+            if result == 0 {
+                let id = text(&target.monitorDevicePath);
+                if !id.is_empty() { return Some(id); }
+            }
+            // Some drivers expose a connector but no monitor device interface.
+            let mut adapter = DISPLAYCONFIG_ADAPTER_NAME::default();
+            adapter.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                size: size_of_val(&adapter) as u32,
+                adapterId: path.targetInfo.adapterId, id: 0,
+            };
+            if DisplayConfigGetDeviceInfo(&mut adapter.header) == 0 {
+                let gpu = text(&adapter.adapterDevicePath);
+                if !gpu.is_empty() { return Some(format!("connector:{gpu}:{}",path.targetInfo.id)); }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn display_reconnect_keeps_target() {
+    let display = |index, id: &str| MonitorInfo {
+        device_id: Some(id.into()), index, name: format!("DISPLAY{}", index + 1),
+        width: 1920, height: 1080, refresh_hz: 60, primary: index == 0, adapter: "GPU".into(),
+    };
+    let mut cfg = RecorderConfig::default();
+    cfg.refresh_monitor(&[display(0,"A"), display(1,"B")]);
+    cfg.refresh_monitor(&[]);
+    let other = display(0,"B");
+    cfg.refresh_monitor(std::slice::from_ref(&other));
+    assert!(!cfg.selected_monitor(&other));
+    assert!(!matches_monitor(Some("A"), None, true));
+    let mut cfg: RecorderConfig = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let mut returned = display(1,"A");
+    returned.width = 1280;
+    cfg.refresh_monitor(&[other.clone(), returned.clone()]);
+    assert_eq!(cfg.monitor_index, 1);
+    assert!(cfg.selected_monitor(&returned));
+    cfg.select_monitor(&other);
+    assert!(cfg.selected_monitor(&other));
+}
+
+#[test]
+#[ignore]
+fn live_monitor_ids() {
+    let monitors = enumerate_monitors();
+    assert!(!monitors.is_empty());
+    let mut ids = std::collections::HashSet::new();
+    println!("monitors {:?}", monitors.iter().map(|m| &m.name).collect::<Vec<_>>());
+    for m in &monitors {
+        assert!(ids.insert(m.device_id.as_deref().expect("missing display path")));
+    }
+    println!("{} distinct monitor IDs",ids.len());
+}
 
 pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     #[cfg(all(windows, not(feature = "headless-sim")))]
@@ -3166,8 +3283,14 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
                 let mut oi = 0u32;
                 while let Ok(output) = adapter.EnumOutputs(oi) {
                     if let Ok(odesc) = output.GetDesc() {
+                        if !odesc.AttachedToDesktop.as_bool() {
+                            flat += 1;
+                            oi += 1;
+                            continue;
+                        }
                         let r = odesc.DesktopCoordinates;
                         out.push(MonitorInfo {
+                            device_id: monitor_path(&odesc.DeviceName),
                             index: flat,
                             name: String::from_utf16_lossy(
                                 &odesc.DeviceName[..odesc
@@ -3195,6 +3318,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     #[cfg(any(not(windows), feature = "headless-sim"))]
     {
         vec![MonitorInfo {
+            device_id: None,
             index: 0,
             name: "\\\\.\\DISPLAY1 (virtual)".into(),
             width: 1920,

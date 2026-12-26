@@ -1,6 +1,6 @@
 [package]
 name="clipify-native"
-version="3.2.4"
+version="3.2.5"
 edition="2021"
 license="MIT"
 [dependencies]
@@ -38,6 +38,7 @@ features = [
     "implement",
     "Media_Control", "Foundation_Collections", "Win32_System_RemoteDesktop",
     "Win32_UI_Input_XboxController",
+    "Win32_Devices_Display",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",

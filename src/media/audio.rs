@@ -526,6 +526,12 @@ mod imp {
 
         fn pad_to(&mut self, frame: i64) {
             if frame > self.end {
+                // A clock jump is a discontinuity, not a request for hours of silence.
+                if frame.abs_diff(self.end) > SAMPLE_RATE as u64 {
+                    self.buf.clear();
+                    self.end = frame;
+                    return;
+                }
                 let n = (frame - self.end) as usize * CHANNELS as usize;
                 self.buf.extend(std::iter::repeat(0.0).take(n));
                 self.end = frame;
@@ -594,11 +600,11 @@ mod imp {
                 if mic || qpc_hns != 0 {
                     let stamped = clock.hns_to_frame(qpc_hns as i64);
                     let mut at = stamped;
-                    if mic {
+                    {
                         let invalid = qpc_hns == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
                         let local = clock.now_frame() - got;
-                        if !self.local_clock && invalid_mic_time(stamped, local, invalid) {
-                            log::warn!("microphone timestamp invalid (offset {} ms), using recorder clock", (stamped-local) / 48);
+                        if !self.local_clock && invalid_audio_time(stamped, local, invalid) {
+                            log::warn!("{} timestamp invalid (offset {} ms), using recorder clock", if mic {"microphone"} else {"playback"}, (stamped-local) / 48);
                             self.local_clock = true;
                         }
                         // Anchor once per stream, then count samples to avoid arrival jitter.
@@ -675,17 +681,18 @@ mod imp {
         out
     }
 
-    fn invalid_mic_time(stamped: i64, local: i64, invalid: bool) -> bool {
+    fn invalid_audio_time(stamped: i64, local: i64, invalid: bool) -> bool {
         invalid || stamped.abs_diff(local) > LATENCY_FRAMES as u64
     }
 
     #[test]
-    fn microphone_clock_bounds() {
+    fn audio_clock_bounds() {
         let now = 9_000_000_000;
-        assert!(invalid_mic_time(now - 8_854_437_000, now, false));
-        assert!(invalid_mic_time(now + 48000, now, false));
-        assert!(invalid_mic_time(now, now, true));
-        assert!(!invalid_mic_time(now - 480, now, false));
+        assert!(invalid_audio_time(now - 8_854_437_000, now, false));
+        assert!(invalid_audio_time(now + 26_563_311_216, now, false));
+        assert!(invalid_audio_time(now + 48000, now, false));
+        assert!(invalid_audio_time(now, now, true));
+        assert!(!invalid_audio_time(now - 480, now, false));
     }
 
     struct Clock {

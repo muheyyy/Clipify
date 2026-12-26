@@ -484,7 +484,15 @@ match self.section{
 row(ui,t("Replay length","Cliplänge"),t("Keep the last 5 seconds to 10 minutes.","Letzte 5 Sekunden bis 10 Minuten speichern."),232.,|ui|{ui.add(Slider::new(&mut c.buffer_seconds,5..=600).suffix(" s"));});
 row(ui,"Monitor",t("Choose the display to record.","Bildschirm für die Aufnahme auswählen."),242.,|ui|{
 let label=|m:&MonitorInfo|format!("Monitor {}   ·   {} × {}",m.index+1,m.width,m.height);
-ComboBox::from_id_salt("monitor").width(ui.available_width()).selected_text(self.monitors.iter().find(|m|m.index==c.monitor_index).map(label).unwrap_or_default()).show_ui(ui,|ui|{for m in &self.monitors{ui.selectable_value(&mut c.monitor_index,m.index,label(m)).on_hover_text(&m.name);}});});
+let selected=self.monitors.iter().find(|m|c.selected_monitor(m)).map(label)
+    .unwrap_or_else(||t("Monitor unavailable","Monitor nicht verfügbar").to_owned());
+ComboBox::from_id_salt("monitor").width(ui.available_width()).selected_text(selected).show_ui(ui,|ui|{
+    for m in &self.monitors {
+        if ui.selectable_label(c.selected_monitor(m),label(m)).on_hover_text(&m.name).clicked(){
+            c.select_monitor(m);
+        }
+    }
+});});
 row(ui,t("Start recording on launch","Beim Start aufnehmen"),t("Start the replay buffer when Clipify opens.","Puffer beim Öffnen von Clipify starten."),40.,|ui|switch(ui,&mut self.p.auto));
 row(ui,t("Desktop Duplication","Desktopduplizierung"),t("Use the alternate capture method for this session. Takes effect on the next recording start.","Alternative Aufnahme für diese Sitzung. Gilt ab dem nächsten Aufnahmestart."),40.,|ui|switch(ui,&mut self.prefer_duplication));
 });

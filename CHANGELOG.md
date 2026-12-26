@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.5 — Monitor and audio recovery
+
+- Fall back to the recorder clock when a playback device reports an invalid timestamp. Limit silence padding to prevent excessive memory allocation at startup.
+
+- Remember the selected display by device path or GPU connector across resolution changes. Wait for a missing pinned display instead of recording a different screen.
+
 ## 3.2.4 — Smart Idle
 
 - Clipify Native is now called Clipify. Existing settings and clip folders stay in place.

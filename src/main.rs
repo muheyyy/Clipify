@@ -665,7 +665,13 @@ fn main() -> eframe::Result {
                 p.theme = themes::Theme::Light;
                 p.light = false;
             }
-            if first_run || p.key <= 12 || p.cfg.target_fps > 120 {
+            let guard = StartupGuard::local();
+            let safe = guard.safe() || std::env::args_os().any(|a| a == "--safe-mode");
+            let monitors = if safe { Vec::new() } else { enumerate_monitors() };
+            let previous = (p.cfg.monitor_index, p.cfg.monitor_id.clone());
+            p.cfg.refresh_monitor(&monitors);
+            if first_run || p.key <= 12 || p.cfg.target_fps > 120
+                || previous != (p.cfg.monitor_index, p.cfg.monitor_id.clone()) {
                 if p.key <= 12 {
                     p.key = 0x600 + 0x6f + p.key.max(1);
                 }
@@ -693,8 +699,6 @@ fn main() -> eframe::Result {
                 window.hwnd.get(),
             );
             let _ = key.send((p.key, p.group, p.de));
-            let guard = StartupGuard::local();
-            let safe = guard.safe() || std::env::args_os().any(|a| a == "--safe-mode");
             let start = !safe && (p.auto || std::env::args_os().any(|a| a == "--start-recording"));
             log(&format!("startup previous interruptions={} safe={safe} recording={start}",guard.interrupted));
             let minimized =
@@ -726,7 +730,7 @@ fn main() -> eframe::Result {
                 devices: list_audio_devices(),
                 display_epoch: clipify_native::media::recorder::display_epoch(),
                 prefer_duplication: guard.interrupted == 1 || watchdog::restarted(),
-                monitors: if safe { Vec::new() } else { enumerate_monitors() },
+                monitors,
                 tx,
                 events,
                 rx,
@@ -1375,12 +1379,9 @@ impl eframe::App for App {
             self.poll = Instant::now();
             let epoch = clipify_native::media::recorder::display_epoch();
             if epoch != self.display_epoch || (self.monitors.is_empty() && self.settings && self.section == 1) {
-                let selected = self.monitors.iter().find(|m| m.index == self.p.cfg.monitor_index).map(|m| m.name.clone());
                 self.monitors = enumerate_monitors();
                 self.display_epoch = epoch;
-                if let Some(m) = self.monitors.iter().find(|m| Some(&m.name) == selected.as_ref()) {
-                    self.p.cfg.monitor_index = m.index;
-                }
+                self.p.cfg.refresh_monitor(&self.monitors);
                 log(&format!("display refresh {epoch}, {} monitors",self.monitors.len()));
             }
             self.activity = foreground::activity().unwrap_or_default();
@@ -1520,6 +1521,9 @@ impl eframe::App for App {
                 self.scan()
             }
             let mut prev = old.cfg;
+            if prev.monitor_id.is_some() && prev.monitor_id == self.p.cfg.monitor_id {
+                prev.monitor_index = self.p.cfg.monitor_index;
+            }
             for (a, b) in prev.audio_tracks.iter_mut().zip(&self.p.cfg.audio_tracks) {
                 a.volume = b.volume;
             }
@@ -1541,7 +1545,7 @@ impl App {
     fn start_capture(&mut self) {
             let mut cfg = self.p.cfg.clone();
             cfg.prefer_duplication = self.prefer_duplication;
-            cfg.display_name = self.monitors.iter().find(|m| m.index == cfg.monitor_index).map(|m| m.name.clone());
+            cfg.refresh_monitor(&self.monitors);
             for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {
                 a.volume = g;
             }

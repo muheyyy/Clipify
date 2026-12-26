@@ -6,9 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.2.4 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.2.4/Clipify-Native-3.2.4-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.2.4) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.2.5 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.2.5/Clipify-Native-3.2.5-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.2.5) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
+
+**New in 3.2.5** · Clipify remembers your selected display across resolution changes and handles invalid audio timestamps during startup. Check **Settings → Capture → Monitor** after upgrading, especially if Windows has already reordered your screens.
 
 ## Save your first clip
 
@@ -38,13 +40,13 @@ Save any replay you want to keep before changing quality. Capture restarts after
 
 ## Smart Idle and background recording
 
-**New in 3.2.4** · Smart Idle pauses replay capture when you lock Windows or after **30 minutes** of inactivity. It resumes when you return. Media playback, audio output, fullscreen apps and controller input can keep capture active. Change the timeout or turn Smart Idle off under **Settings → System**.
+Smart Idle pauses replay capture when you lock Windows or after **30 minutes** of inactivity. It resumes when you return. Media playback, audio output, fullscreen apps and controller input can keep capture active. Change the timeout or turn Smart Idle off under **Settings → System**.
 
 > **Pausing clears the unsaved replay.** Saved clips stay on disk, and Smart Idle leaves full recordings running.
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. To run at sign-in, enable **Start with Windows** under **System**. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.2.4
+## Updating to 3.2.5
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 
