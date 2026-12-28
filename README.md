@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.1/Clipify-Native-3.5.1-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.1) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.2 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.2/Clipify-Native-3.5.2-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.2) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.1** · [StreamMix](#streammix) now converts microphone and playback sample rates automatically and supports multichannel devices.
+**New in 3.5.2** · [StreamMix](#streammix) adds Discord Direct and restores distinct Microphone and Stream labels when Windows registers devices late.
 
 ## Save your first clip
 
@@ -23,6 +23,8 @@ Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to cap
 
 ## StreamMix
 
+> **Clipify Mixer is experimental.** Check your microphone and playback devices and make a short test clip before streaming. You can use Clipify without the mixer.
+
 Accept the mixer prompt or open **Settings → Audio Tracks → StreamMix**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
 
 1. Choose your headphones or speakers and your physical microphone in the mixer.
@@ -30,6 +32,8 @@ Accept the mixer prompt or open **Settings → Audio Tracks → StreamMix**. You
 3. Once all five devices are ready, Clipify assigns the four outputs and **Microphone** to individual tracks and restarts capture. This happens once. You can change the assignments afterward. The OBS stream mix stays separate.
 
 Closing the mixer window keeps audio routing active. Use its tray icon to reopen it or quit.
+
+**Discord Direct** helps prevent voice chat from playing twice during Discord screen sharing. With the mixer running and your Clipify Chat track configured, enable **Settings → Audio Tracks → Discord direct** and choose your physical headphones in Discord. Adjust voice volume in Discord. The Chat track now records Discord, PTB and Canary only. It bypasses Clipify's live monitor and stream sends. Turn the option off with Mixer running to restore the virtual Chat track.
 
 ## Trim, mix and share
 
@@ -56,7 +60,7 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.1
+## Updating to 3.5.2
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 

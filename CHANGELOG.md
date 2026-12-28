@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.2 — Discord direct
+
+- The setup prompt, Audio Tracks settings and mixer window now identify Clipify Mixer as experimental.
+
+- Restore distinct Microphone and Stream labels when Windows finishes registering the mixer devices late. Custom device names stay unchanged.
+
+- Enable Discord direct under Audio Tracks to bypass mixer playback and record Discord, PTB and Canary on the Chat track. Choose your physical headset in Discord. Adjust Discord volume there.
+- In this mode the Chat recording excludes other apps and stays out of Clipify's live monitor and stream sends. Turn the option off with Mixer running to restore the virtual Chat track.
+
 ## 3.5.1 — Mixer device compatibility
 
 - The mixer converts playback and microphone sample rates automatically. The virtual tracks and voice processing continue to run at 48 kHz.

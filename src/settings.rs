@@ -527,10 +527,19 @@ let mut rate=c.bitrate_kbps/1000;if ui.add(Slider::new(&mut rate,2..=80).show_va
 row(ui,"Codec",t("H.264 works on more devices. HEVC saves space.","H.264 ist kompatibler. HEVC spart Platz."),150.,|ui|c.codec=if choices(ui,&["H.264","HEVC"],(c.codec==Codec::Hevc)as usize)==1{Codec::Hevc}else{Codec::H264});
 row(ui,"Encoder",t("Selected automatically during capture.","Automatische Auswahl bei Aufnahme."),230.,|ui|{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.add(Label::new(RichText::new(if self.running{&self.stats.encoder.friendly_name}else{t("Automatic","Automatisch")}).color(muted(ui))).truncate());});});});},
 3=>{
-caption(ui,"StreamMix");
+caption(ui,t("StreamMix · Experimental","StreamMix · Experimentell"));
 group(ui,|ui|{
     ui.label(t("Optional virtual devices for Gaming, Chat, Media, Aux and Microphone. Setup restarts replay capture when all five are ready.","Optionale Geräte für Gaming, Chat, Media, Aux und Mikrofon. Die Aufnahme startet neu, sobald alle fünf bereit sind."));
     self.mixer_setup.settings(ui,&mut self.p.streammix,de);
+    let direct=mixer::setup::direct_chat(&c.audio_tracks);
+    let mut enabled=direct;
+    if self.p.streammix.assigned || direct {
+        let changed=ui.checkbox(&mut enabled,t("Discord direct • prevent stream echo","Discord direkt • Stream-Echo vermeiden")).changed();
+        ui.label(t("Set Discord output to your physical headphones or Default. Chat records Discord apps only. Adjust volume in Discord. Changing this restarts capture.","In Discord das Headset oder Standard auswählen. Chat nimmt nur Discord-Apps auf. Lautstärke in Discord regeln. Die Änderung startet die Aufnahme neu."));
+        if changed && !mixer::setup::switch_chat(&mut c.audio_tracks,&mixer::setup::slots(&self.devices)[1],enabled){
+            self.mixer_setup.status=t("Start Mixer and check the Clipify Chat track first.","Mixer starten und die Clipify-Chat-Spur prüfen.").into();
+        }
+    }
 });
 caption(ui,t("Audio routing","Audioausgabe"));
 group(ui,|ui|{
@@ -593,7 +602,11 @@ if mic {
     if let Some(msg) = error { ui.colored_label(ui.visuals().error_fg_color,msg); }
 }
 ui.add_space(6.);
+if a.source==mixer::setup::direct_source(){
+    ui.label(t("Discord direct • recording only","Discord direkt • nur Aufnahme"));
+}else{
 ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.send_to_monitor,"Monitor");ui.checkbox(&mut a.send_to_stream,"Stream");if mic{ui.checkbox(&mut a.noise_suppression,t("Noise suppression","Rauschunterdrückung"));}});
+}
 ui.add_space(7.);});});}
 if let Some(i)=remove{c.audio_tracks.remove(i);}
 ui.horizontal(|ui|{

@@ -22,6 +22,19 @@ pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
 pub struct Plan {
     pub active: bool,
     pub rules: Rules,
+    pub headphones: Option<String>,
+}
+fn bypass(exe: &str, plan: &Plan) -> bool {
+    plan.headphones.is_some() && setup::DISCORD.iter().any(|n| n.eq_ignore_ascii_case(exe))
+}
+#[test]
+fn discord_bypasses_chat_only_in_direct_mode() {
+    let mut p = Plan::default();
+    assert!(!bypass("Discord.exe", &p));
+    p.headphones = Some("headphones".into());
+    assert!(bypass("Discord.exe", &p));
+    assert!(bypass("DiscordCanary.exe", &p));
+    assert!(!bypass("chrome.exe", &p));
 }
 #[derive(Default)]
 pub struct Snapshot {
@@ -150,7 +163,15 @@ pub(super) fn test_default(
     dev
 }
 fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
-    let devices = super::ui_devices();
+    // Capture endpoints can arrive after SAR's render endpoints or revert to
+    // generic names. Recheck on the existing worker, never on the audio thread.
+    let mut devices = super::list_audio_devices();
+    if let Err(e) = policy::repair_names(&devices) {
+        log::warn!("Clipify device labels: {e}");
+    }
+    for d in &mut devices {
+        d.name = super::display_name(&d.name);
+    }
     let mut s = Snapshot {
         mixer_ids: super::setup::slots(&devices),
         inputs: devices
@@ -178,10 +199,26 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     };
     s.available = true;
     for app in &s.apps {
-        let dest = category(&app.exe, &plan.rules)
-            .map(|k| plan.rules.outputs[k].as_str())
-            .filter(|id| plan.active && s.outputs.iter().any(|d| d.id == *id));
-        let msg = route(&policy, app, dest, j).unwrap_or_else(|e| format!("Skipped • {e}"));
+        let direct = bypass(&app.exe, plan);
+        let dest = if direct {
+            s.outputs
+                .iter()
+                .find(|d| {
+                    plan.active
+                        && Some(&d.name) == plan.headphones.as_ref()
+                        && !d.name.to_lowercase().contains("clipify")
+                })
+                .map(|d| d.id.as_str())
+        } else {
+            category(&app.exe, &plan.rules)
+                .map(|k| plan.rules.outputs[k].as_str())
+                .filter(|id| plan.active && s.outputs.iter().any(|d| d.id == *id))
+        };
+        let msg = match route(&policy, app, dest, j) {
+            Ok(_) if direct && dest.is_some() => "Direct to headphones".into(),
+            Ok(msg) => msg,
+            Err(e) => format!("Skipped • {e}"),
+        };
         s.status.insert(app.exe.clone(), msg);
     }
     s.pending = j.len();

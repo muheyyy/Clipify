@@ -1,7 +1,7 @@
 use super::*;
 mod catalog;
-mod convert;
 mod console;
+mod convert;
 mod host;
 mod installer;
 mod policy;
@@ -42,6 +42,7 @@ pub(super) fn icon(ui: &Ui, center: Pos2, size: f32) {
     );
 }
 struct AppearanceSync {
+    direct: bool,
     value: themes::Appearance,
     checked: Option<Instant>,
     modified: Option<std::time::SystemTime>,
@@ -58,6 +59,7 @@ impl Default for AppearanceSync {
                 round: 8,
             },
             checked: None,
+            direct: false,
             modified: None,
             caption: None,
         }
@@ -74,12 +76,15 @@ impl AppearanceSync {
             if let Ok(stamp) = path.metadata().and_then(|m| m.modified()) {
                 if self.modified != Some(stamp) {
                     // A save can overlap this read. Keep the last complete theme until the next pass.
-                    if let Some(next) = fs::read(path)
-                        .ok()
-                        .and_then(|data| serde_json::from_slice(&data).ok())
-                    {
-                        self.value = next;
-                        self.modified = Some(stamp);
+                    if let Ok(data) = fs::read(path) {
+                        if let (Ok(next), Ok(p)) = (
+                            serde_json::from_slice(&data),
+                            serde_json::from_slice::<Pref>(&data),
+                        ) {
+                            self.value = next;
+                            self.direct = setup::direct_chat(&p.cfg.audio_tracks);
+                            self.modified = Some(stamp);
+                        }
                     }
                 }
             }
@@ -209,6 +214,7 @@ impl Default for Preview {
                 .unwrap_or_default(),
             worker: Some(routing::launch()),
             plan: Plan {
+                headphones: None,
                 rules,
                 active: false,
             },
@@ -702,6 +708,7 @@ impl eframe::App for Preview {
             500
         }));
         let old = self.plan.clone();
+        self.plan.headphones = self.appearance.direct.then(|| self.output.clone());
         let previous_levels = self.volumes;
         let before = self.processing.clone();
         self.meters();
@@ -711,6 +718,7 @@ impl eframe::App for Preview {
  let (rect,_)=ui.allocate_exact_size(Vec2::splat(30.),Sense::hover());
  icon(ui,rect.center(),30.);
  ui.label(RichText::new("Clipify Mixer").size(26.).family(heading_family()));
+ ui.label(RichText::new("EXPERIMENTAL").strong().size(11.).color(readable(ui,rgb(ORANGE)))).on_hover_text("Check your microphone and playback devices before streaming.");
  ui.colored_label(readable(ui,ui.visuals().selection.bg_fill),if self.plan.active{"ROUTING ON"}else{"PREVIEW"});
  ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
  if self.plan.active{if ui.button("Stop & restore routes").clicked(){self.plan.active=false;}}
@@ -724,6 +732,7 @@ impl eframe::App for Preview {
  });
  });
  self.navigation(ui);
+ if self.appearance.direct {note(ui,"Discord direct • Choose Default or your physical headset in Discord. The recorder captures Discord separately. Chat faders control other apps.");}
  if !self.device_status.is_empty(){ui.colored_label(readable(ui,rgb(ORANGE)),&self.device_status);}
  if !self.snapshot.error.is_empty(){ui.colored_label(readable(ui,rgb(ORANGE)),&self.snapshot.error);}
  if !self.plan.active&&self.snapshot.pending>0{ui.colored_label(readable(ui,rgb(ORANGE)),format!("{} app(s) awaiting restoration. Reopen them with Mixer running to retry.",self.snapshot.pending));}
@@ -734,6 +743,7 @@ impl eframe::App for Preview {
         if self.confirm {
             Modal::new(Id::new("install_sar")).show(ctx,|ui|{
  ui.set_width(440.);ui.heading("Install the optional audio driver?");
+ ui.strong("Clipify Mixer is experimental.");
  ui.label("Clipify will download the official Synchronous Audio Router 0.14.0 x64 installer from GitHub and check its SHA-256 hash. Windows will ask for administrator permission.");
  ui.label("This installs system-wide audio software, including SAR’s ASIO components. It may interrupt playback or require a restart. Close active calls first. You can uninstall it from Windows Installed apps.");
  ui.hyperlink_to("Review SAR release and licenses",installer::URL);

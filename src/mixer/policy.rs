@@ -212,61 +212,66 @@ pub fn mixer_slot(d: &super::AudioDevice) -> Option<usize> {
         .ok()?;
     parse_slot(&d.kind, &slot)
 }
+fn needs_label(name: &str, n: &str) -> bool {
+    name.is_empty()
+        || name == "⭐ Clipify (Synchronous Audio Router)"
+        || name == format!("⭐ Clipify {n} ({n})")
+        || name == format!("Clipify {n} ({n})")
+        || name == format!("⭐ Clipify {n} ()")
+        || name == format!("⭐ Clipify {n} (Synchronous Audio Router)")
+        || name == format!("Clipify {n} (Synchronous Audio Router)")
+}
+#[test]
+fn delayed_capture_names() {
+    for (slot, n) in [(4, "Microphone"), (5, "Stream")] {
+        assert_eq!(super::setup::LABELS[slot], n);
+        assert!(needs_label("⭐ Clipify (Synchronous Audio Router)", n));
+        assert!(!needs_label(&format!("⭐ Clipify ({n})"), n));
+        assert!(!needs_label("My custom input", n));
+    }
+}
 pub fn upgrade_names() -> windows::core::Result<()> {
+    repair_names(&super::list_audio_devices())
+}
+pub fn repair_names(devices: &[super::AudioDevice]) -> windows::core::Result<()> {
     use windows::{
         core::{GUID, PCWSTR},
         Win32::UI::Shell::PropertiesSystem::PROPERTYKEY,
     };
     let clsid = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-    let policy: DefaultPolicy = unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) }?;
+    let mut policy: Option<DefaultPolicy> = None;
     let key = PROPERTYKEY {
         fmtid: GUID::from_u128(0xb3f8fa53_0004_438e_9003_51a46e139bfc),
         pid: 6,
     };
-    for d in super::list_audio_devices() {
+    for d in devices {
         let Some(slot) = mixer_slot(&d) else { continue };
-        for (i, n) in super::NAMES
-            .iter()
-            .chain(["Microphone", "Stream"].iter())
-            .enumerate()
-        {
-            if slot != i
-                || (!d.name.is_empty()
-                    && d.name != "⭐ Clipify (Synchronous Audio Router)"
-                    && d.name != format!("⭐ Clipify {n} ({n})")
-                    && d.name != format!("Clipify {n} ({n})")
-                    && d.name != format!("⭐ Clipify {n} ()")
-                    && d.name != format!("⭐ Clipify {n} (Synchronous Audio Router)")
-                    && d.name != format!("Clipify {n} (Synchronous Audio Router)"))
-                || d.kind != if i < 4 { "render" } else { "capture" }
-            {
-                continue;
-            }
-            let id = HSTRING::from(d.id.as_str());
-            let desc = PROPERTYKEY {
-                fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-                pid: 2,
+        let n = super::setup::LABELS[slot];
+        if !needs_label(&d.name, n) {
+            continue;
+        }
+        if policy.is_none() {
+            policy = Some(unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) }?);
+        }
+        let policy = policy.as_ref().unwrap();
+        let id = HSTRING::from(d.id.as_str());
+        let desc = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+            pid: 2,
+        };
+        for (key, label) in [(&key, n), (&desc, "⭐ Clipify")] {
+            let text = HSTRING::from(label);
+            // Device descriptions require VT_LPWSTR. Keep the UTF-16 data alive for the call.
+            let value = LabelValue {
+                kind: 31,
+                reserved: [0; 3],
+                text: text.as_ptr(),
+                padding: 0,
             };
-            for (key, label) in [(&key, *n), (&desc, "⭐ Clipify")] {
-                let text = HSTRING::from(label);
-                // Device descriptions require VT_LPWSTR. Keep the UTF-16 data alive for the call.
-                let value = LabelValue {
-                    kind: 31,
-                    reserved: [0; 3],
-                    text: text.as_ptr(),
-                    padding: 0,
-                };
-                unsafe {
-                    (policy.vtable().set_property)(
-                        policy.as_raw(),
-                        PCWSTR(id.as_ptr()),
-                        0,
-                        key,
-                        &value,
-                    )
-                }
-                .ok()?;
+            unsafe {
+                (policy.vtable().set_property)(policy.as_raw(), PCWSTR(id.as_ptr()), 0, key, &value)
             }
+            .ok()?;
         }
     }
     Ok(())

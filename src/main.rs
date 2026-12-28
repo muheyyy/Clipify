@@ -1524,6 +1524,12 @@ impl eframe::App for App {
 impl App {
     fn start_capture(&mut self) {
             let mut cfg = self.p.cfg.clone();
+            for t in &mut cfg.audio_tracks {
+                if t.source==mixer::setup::direct_source(){
+                    t.send_to_monitor=false;
+                    t.send_to_stream=false;
+                }
+            }
             cfg.prefer_duplication = self.prefer_duplication;
             cfg.refresh_monitor(&self.monitors);
             for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {

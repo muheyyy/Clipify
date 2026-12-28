@@ -1,6 +1,57 @@
 use super::*;
 pub const LABELS: [&str; 6] = ["Gaming", "Chat", "Media", "Aux", "Microphone", "Stream"];
 pub type Slots = [String; 6];
+pub const DISCORD: [&str; 3] = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
+pub fn direct_source() -> TrackSource {
+    TrackSource::Apps {
+        apps: DISCORD.iter().map(|n| n.to_string()).collect(),
+    }
+}
+pub fn direct_chat(tracks: &[TrackSpec]) -> bool {
+    let source = direct_source();
+    tracks.iter().any(|t| t.source == source)
+}
+pub fn switch_chat(tracks: &mut [TrackSpec], id: &str, direct: bool) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    let virtual_chat = TrackSource::Device {
+        device_id: id.to_owned(),
+    };
+    let apps = direct_source();
+    let (from, to) = if direct {
+        (virtual_chat, apps)
+    } else {
+        (apps, virtual_chat)
+    };
+    if tracks.iter().any(|t| t.source == to) {
+        return false;
+    }
+    let Some(t) = tracks.iter_mut().find(|t| t.source == from) else {
+        return false;
+    };
+    t.source = to;
+    true
+}
+#[test]
+fn discord_roundtrip() {
+    let mut tracks = vec![
+        track(
+            "Chat".into(),
+            TrackSource::Device {
+                device_id: "chat".into(),
+            },
+        ),
+        track("Mic".into(), TrackSource::Mic),
+    ];
+    let old = serde_json::to_vec(&tracks).unwrap();
+    assert!(!switch_chat(&mut tracks, "", true));
+    assert!(switch_chat(&mut tracks, "chat", true));
+    assert!(direct_chat(&tracks));
+    assert!(!switch_chat(&mut tracks, "chat", true));
+    assert!(switch_chat(&mut tracks, "chat", false));
+    assert_eq!(old, serde_json::to_vec(&tracks).unwrap());
+}
 pub fn slots(devices: &[AudioDevice]) -> Slots {
     let mut ids = Slots::default();
     for d in devices {
@@ -219,7 +270,7 @@ impl Setup {
         }
         Modal::new(Id::new("streammix-offer")).show(ctx,|ui|{
             ui.set_width(410.);
-            ui.heading(if de{"Mixer hinzugefügt. Jetzt installieren?"}else{"Mixer added. Install it now?"});
+            ui.heading(if de{"Experimentellen Mixer installieren?"}else{"Install the experimental mixer?"});
             ui.label(if de{"StreamMix verwendet den optionalen Synchronous Audio Router. Die Einrichtung öffnet den Mixer und ordnet fünf Aufnahmespuren zu. Später unter Audiospuren verfügbar."}else{"StreamMix uses the optional Synchronous Audio Router driver. Setup opens the mixer and assigns five recording tracks when ready. You can install it later under Audio Tracks."});
             ui.label(if de{"Die Audioausgabe kann kurz unterbrochen werden. Die Aufnahme startet nach der Zuweisung neu."}else{"Audio may pause briefly. Applying the tracks restarts replay capture and clears the unsaved replay."});
             ui.horizontal(|ui|{
