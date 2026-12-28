@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.0/Clipify-Native-3.5.0-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.0) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.1/Clipify-Native-3.5.1-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.1) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.0** · [StreamMix](#streammix) lets you route apps to separate recording tracks without SteelSeries Sonar.
+**New in 3.5.1** · [StreamMix](#streammix) now converts microphone and playback sample rates automatically and supports multichannel devices.
 
 ## Save your first clip
 
@@ -56,7 +56,7 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.0
+## Updating to 3.5.1
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 

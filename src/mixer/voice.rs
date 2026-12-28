@@ -99,28 +99,26 @@ impl Processor {
         }
         out
     }
-    fn input(&mut self, data: &[f32], channels: usize, v: &Voice) {
-        for pair in data.chunks_exact(channels) {
-            self.frame[self.n] = pair.iter().sum::<f32>() / (channels as f32);
-            self.n += 1;
-            if self.n != N {
-                continue;
-            }
-            self.n = 0;
-            v.raw.fetch_max(level(&self.frame), Relaxed);
-            let cfg = v.settings.lock().clone();
-            let mut out = self.process(&cfg);
-            if v.mute.load(Relaxed) {
-                out.fill(0.)
-            }
-            v.signal.fetch_max(level(&out), Relaxed);
-            let mut q = v.samples.lock();
-            if q.len() > N * 5 {
-                let n = q.len() - N;
-                q.drain(..n);
-            }
-            q.extend(out);
+    fn input(&mut self, sample: f32, v: &Voice) {
+        self.frame[self.n] = sample;
+        self.n += 1;
+        if self.n != N {
+            return;
         }
+        self.n = 0;
+        v.raw.fetch_max(level(&self.frame), Relaxed);
+        let cfg = v.settings.lock().clone();
+        let mut out = self.process(&cfg);
+        if v.mute.load(Relaxed) {
+            out.fill(0.)
+        }
+        v.signal.fetch_max(level(&out), Relaxed);
+        let mut q = v.samples.lock();
+        if q.len() > N * 5 {
+            let n = q.len() - N;
+            q.drain(..n);
+        }
+        q.extend(out);
     }
 }
 pub fn open(v: Arc<Voice>) -> Result<cpal::Stream, String> {
@@ -139,18 +137,23 @@ pub fn open(v: Arc<Voice>) -> Result<cpal::Stream, String> {
         return Err("Choose a uniquely named microphone.".into());
     }
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
-    if cfg.sample_rate().0 != 48000 || cfg.sample_format() != cpal::SampleFormat::F32 {
-        return Err("Set your microphone to 48 kHz in Windows.".into());
-    }
-    let ch = cfg.channels() as usize;
+    let mut converter = super::convert::Input::new(&cfg)?;
+    let format = cfg.sample_format();
     let mut dsp = Processor::default();
     let fault = v.clone();
     let sound = v.clone();
     v.samples.lock().clear();
     let stream = dev
-        .build_input_stream(
-            &cfg.into(),
-            move |data: &[f32], _| dsp.input(data, ch, &sound),
+        .build_input_stream_raw(
+            &cfg.config(),
+            format,
+            move |data, _| {
+                super::convert::dispatch!(
+                    format,
+                    T,
+                    converter.feed(data.as_slice::<T>().unwrap(), |s| dsp.input(s, &sound))
+                )
+            },
             move |e| {
                 fault.connected.store(false, Relaxed);
                 *fault.error.lock() = e.to_string();

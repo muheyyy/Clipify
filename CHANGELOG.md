@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.1 — Mixer device compatibility
+
+- The mixer converts playback and microphone sample rates automatically. The virtual tracks and voice processing continue to run at 48 kHz.
+- Mono outputs receive a downmix. On 5.1 and 7.1 devices, stereo playback uses the front left and right channels. Extra channels stay silent.
+- The mixer now accepts integer PCM formats supported by the Windows audio backend.
+
 ## 3.5.0 — StreamMix
 
 - Route games, voice chat, music and other apps to separate channels with the optional Clipify Mixer. Search by app name or select a custom executable.

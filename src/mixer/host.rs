@@ -300,12 +300,8 @@ pub fn run(
         return Err("Select a uniquely named physical device".into());
     }
     let config = dev.default_output_config().map_err(|e| e.to_string())?;
-    if config.channels() != 2
-        || config.sample_rate().0 != 48000
-        || config.sample_format() != cpal::SampleFormat::F32
-    {
-        return Err("Choose a stereo playback device set to 48 kHz in Windows.".into());
-    }
+    let mut converter = super::convert::Output::new(&config)?;
+    let format = config.sample_format();
     let file = Arc::new(
         OpenOptions::new()
             .read(true)
@@ -362,9 +358,27 @@ pub fn run(
     };
     let fault = ctl.clone();
     let stream = dev
-        .build_output_stream(
-            &config.into(),
-            move |buf: &mut [f32], _| mixer.render(buf),
+        .build_output_stream_raw(
+            &config.config(),
+            format,
+            move |buf, _| {
+                if format == cpal::SampleFormat::F32
+                    && config.channels() == 2
+                    && config.sample_rate().0 == 48000
+                {
+                    mixer.render(buf.as_slice_mut::<f32>().unwrap());
+                    return;
+                }
+                super::convert::dispatch!(
+                    format,
+                    T,
+                    converter.render(buf.as_slice_mut::<T>().unwrap(), || {
+                        let mut frame = [0.; 2];
+                        mixer.render(&mut frame);
+                        frame
+                    })
+                )
+            },
             move |_| fault.stop.store(true, Release),
             None,
         )

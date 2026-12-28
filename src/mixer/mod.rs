@@ -1,5 +1,6 @@
 use super::*;
 mod catalog;
+mod convert;
 mod console;
 mod host;
 mod installer;
@@ -441,7 +442,7 @@ impl Preview {
             if !self.snapshot.driver {
                 note(ui,"Want dedicated Clipify outputs? Install Synchronous Audio Router to try Gaming, Chat, Media and Aux. You can also use existing devices below.");
             } else {
-                note(ui,"Listen through a physical stereo device set to 48 kHz. Keep this window open while using the virtual outputs.");
+                note(ui,"Sample rates adapt automatically. Surround devices play the stereo mix through front left and right. Closing the window keeps the mixer in the tray.");
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(self.host.is_none(), |ui| {
                         ComboBox::from_id_salt("physical")
