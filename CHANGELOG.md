@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.0 — StreamMix
+
+- Route games, voice chat, music and other apps to separate channels with the optional Clipify Mixer. Search by app name or select a custom executable.
+- Use microphone noise suppression, a noise gate and compression. Monitor levels and keep the OBS stream mix separate from your recording tracks.
+- Clipify assigns Gaming, Chat, Media, Aux and Microphone once all five devices are available. While it waits, it keeps your current tracks and identifies missing devices.
+- Close the mixer window to keep routing in the tray. The mixer follows your Clipify theme and has its own icon.
+- Fresh installs preselect **Start with Windows**. Upgrading keeps your existing startup preferences.
+
 ## 3.2.5 — Monitor and audio recovery
 
 - Fall back to the recorder clock when a playback device reports an invalid timestamp. Limit silence padding to prevent excessive memory allocation at startup.

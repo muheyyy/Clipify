@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/clipify.ico");
+    println!("cargo:rerun-if-changed=assets/mixer.ico");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-env-changed=RC");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {

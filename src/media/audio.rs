@@ -206,6 +206,7 @@ impl AudioCapture {
 /// An app that is currently producing (or registered to produce) sound.
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioApp {
+    pub pid: u32,
     pub exe: String,
     pub title: String,
 }
@@ -796,7 +797,7 @@ mod imp {
                         let Some(exe) = exe_of(pid) else { continue };
                         let title = exe.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
                         if !out.iter().any(|a| a.exe.eq_ignore_ascii_case(&exe)) {
-                            out.push(AudioApp { exe, title });
+                            out.push(AudioApp { exe, title, pid });
                         }
                     }
                 }
@@ -1461,8 +1462,8 @@ mod imp {
 
     pub(super) fn list_audio_apps() -> Vec<AudioApp> {
         vec![
-            AudioApp { exe: "discord.exe".into(), title: "discord".into() },
-            AudioApp { exe: "spotify.exe".into(), title: "spotify".into() },
+            AudioApp { exe: "discord.exe".into(), title: "discord".into(), pid: 0 },
+            AudioApp { exe: "spotify.exe".into(), title: "spotify".into(), pid: 0 },
         ]
     }
 

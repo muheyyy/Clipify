@@ -2,6 +2,7 @@
 mod art;
 mod chrome;
 mod idle;
+mod mixer;
 mod feedback;
 mod gallery;
 mod startup;
@@ -87,6 +88,7 @@ fn open(p: impl AsRef<std::path::Path>) {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Pref {
+    streammix:mixer::setup::Preferences,
     smart_idle: bool,
     idle_minutes: u16,
     auto_updates: bool,
@@ -127,6 +129,7 @@ fn track(name: String, source: TrackSource) -> TrackSpec {
 }
 impl Pref {
     fn first_install(&mut self) {
+        self.streammix.startup_dots=true;
         themes::select_theme(self, themes::Theme::Slate);
         self.auto = true;
         self.tray = true;
@@ -154,6 +157,7 @@ impl Default for Pref {
             idle_minutes: 30,
             start_minimized: false,
             setup_pending: 0,
+            streammix:Default::default(),
             save_volume: 65,
             save_sound: feedback::Sound::LevelUp,
             de: false,
@@ -568,6 +572,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Event>) {
     }
 }
 struct App {
+    mixer_setup:mixer::setup::Setup,
     idle_config: Sender<Option<u16>>,
     recording: bool,
     worker_thread: Option<thread::JoinHandle<()>>,
@@ -607,6 +612,7 @@ struct App {
     quit: bool,
 }
 fn main() -> eframe::Result {
+    if std::env::args_os().any(|a| a == "--mixer") || std::env::current_exe().ok().and_then(|p|p.file_stem().map(|s|s.to_string_lossy().to_lowercase())).as_deref()==Some("clipify-mixer-preview"){return mixer::preview();}
     let _ = fs::create_dir_all(home());
     std::panic::set_hook(Box::new(|e| {
         let msg = e.payload().downcast_ref::<String>().map(String::as_str)
@@ -650,6 +656,7 @@ fn main() -> eframe::Result {
                 .is_ok_and(|exists| !exists);
             if first_run {
                 p.first_install();
+                if let Err(e)=startup::set(true){log(&format!("Start with Windows: {e}"));}
                 if let Some(legacy) = std::env::var_os("APPDATA")
                     .and_then(|root| {
                         fs::read(PathBuf::from(root).join("Clipify/settings.json")).ok()
@@ -666,11 +673,12 @@ fn main() -> eframe::Result {
                 p.light = false;
             }
             let guard = StartupGuard::local();
+            let offer_mixer=p.introduce_mixer();
             let safe = guard.safe() || std::env::args_os().any(|a| a == "--safe-mode");
             let monitors = if safe { Vec::new() } else { enumerate_monitors() };
             let previous = (p.cfg.monitor_index, p.cfg.monitor_id.clone());
             p.cfg.refresh_monitor(&monitors);
-            if first_run || p.key <= 12 || p.cfg.target_fps > 120
+            if first_run || offer_mixer || p.key <= 12 || p.cfg.target_fps > 120
                 || previous != (p.cfg.monitor_index, p.cfg.monitor_id.clone()) {
                 if p.key <= 12 {
                     p.key = 0x600 + 0x6f + p.key.max(1);
@@ -702,8 +710,12 @@ fn main() -> eframe::Result {
             let start = !safe && (p.auto || std::env::args_os().any(|a| a == "--start-recording"));
             log(&format!("startup previous interruptions={} safe={safe} recording={start}",guard.interrupted));
             let minimized =
-                !safe && p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
+                !safe && !offer_mixer && p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
+            let mut mixer_setup=mixer::setup::Setup::default();
+            mixer_setup.offer=offer_mixer;
+            mixer_setup.launched=safe;
             let mut a = App {
+                mixer_setup,
                 idle_config: idle::monitor(tx.clone(), p.smart_idle.then_some(p.idle_minutes)),
                 recording: false,
                 worker_thread: Some(worker_thread),
@@ -727,7 +739,7 @@ fn main() -> eframe::Result {
                 sort: 0,
                 clips: vec![],
                 images: Default::default(),
-                devices: list_audio_devices(),
+                devices: mixer::ui_devices(),
                 display_epoch: clipify_native::media::recorder::display_epoch(),
                 prefer_duplication: guard.interrupted == 1 || watchdog::restarted(),
                 monitors,
@@ -1278,6 +1290,7 @@ impl eframe::App for App {
         }
         self.updates.poll(self.p.auto_updates);
         let old = self.p.clone();
+        self.mixer_setup.poll(&mut self.p,&mut self.devices,self.recording,&mut self.notice);
         if let Some(key) = shell::take_key() {
             self.p.key = key;
         }
@@ -1386,43 +1399,7 @@ impl eframe::App for App {
             }
             self.activity = foreground::activity().unwrap_or_default();
         }
-        let [r, g, b] = self.p.accent;
-        let accent = Color32::from_rgb(r, g, b);
-        let mut v = if self.p.theme == themes::Theme::Light {
-            Visuals::light()
-        } else {
-            Visuals::dark()
-        };
-        if self.p.theme != themes::Theme::Light {
-            v.panel_fill = Color32::BLACK;
-            v.window_fill = rgb(0x0c0c0c);
-            v.faint_bg_color = rgb(0x101010);
-            v.widgets.noninteractive.bg_stroke.color = rgb(0x292929);
-            v.widgets.hovered.weak_bg_fill = rgb(0x242424);
-            v.widgets.hovered.bg_fill = rgb(0x303030);
-            v.widgets.active.weak_bg_fill = rgb(0x323232);
-            v.extreme_bg_color = Color32::BLACK;
-            v.widgets.inactive.bg_fill = rgb(0x121212);
-            v.widgets.inactive.fg_stroke.color = rgb(0xd0d5e0);
-            v.widgets.noninteractive.bg_fill = rgb(0x252525);
-            v.widgets.inactive.weak_bg_fill = rgb(0x121212);
-            v.override_text_color = Some(rgb(0xf5f5f5));
-        }
-        self.p.theme.apply(&mut v);
-        ctx.data_mut(|d| d.insert_temp(Id::new("palette"), self.p.theme));
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = self.p.round.into();
-        }
-        v.window_corner_radius = 14.into();
-        v.selection.bg_fill = accent;
-        v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
-        ctx.set_visuals(v);
-        ctx.layer_painter(LayerId::background()).rect_filled(ctx.screen_rect(),0,self.p.theme.bar());
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = vec2(9., if self.p.compact { 4. } else { 8. });
-            s.spacing.button_padding = vec2(12., 7.);
-            s.spacing.interact_size.y = 30.;
-        });
+        themes::Appearance::from_pref(&self.p).apply(ctx);
         let de = self.p.de;
         TopBottomPanel::top("bar")
             .frame(
@@ -1499,7 +1476,10 @@ impl eframe::App for App {
             self.images.clear();
         }
         gallery::confirm(self, ctx);
-        if self.pending_delete.is_none() && self.updates.dialog(ctx, de, self.recording || self.editor.is_some()) {
+        if self.mixer_setup.system_open && (!self.settings||self.section!=6){self.p.streammix.startup_dots=false;}
+        self.mixer_setup.system_open=self.settings&&self.section==6;
+        if self.pending_delete.is_none(){self.mixer_setup.dialog(ctx,&mut self.p.streammix,de);}
+        if !self.mixer_setup.offer && self.pending_delete.is_none() && self.updates.dialog(ctx, de, self.recording || self.editor.is_some()) {
             self.quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }

@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.2.5 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.2.5/Clipify-Native-3.2.5-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.2.5) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.0/Clipify-Native-3.5.0-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.0) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.2.5** · Clipify remembers your selected display across resolution changes and handles invalid audio timestamps during startup. Check **Settings → Capture → Monitor** after upgrading, especially if Windows has already reordered your screens.
+**New in 3.5.0** · [StreamMix](#streammix) lets you route apps to separate recording tracks without SteelSeries Sonar.
 
 ## Save your first clip
 
@@ -20,6 +20,16 @@ Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to cap
 4. **Save a replay.** Once the library shows **Running**, press **Ctrl + Shift + F8** or click **Save clip**. Change the shortcut under **Hotkeys**. Use **Folder** to find the original MP4.
 
 > **Using SteelSeries Sonar?** Route your apps to different Sonar channels first. For example, send VALORANT to Gaming, Discord to Chat and Spotify to Media. In Clipify, add those outputs and the Sonar microphone individually. Keep Sonar routing active and disable any system mix that captures the same audio twice.
+
+## StreamMix
+
+Accept the mixer prompt or open **Settings → Audio Tracks → StreamMix**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
+
+1. Choose your headphones or speakers and your physical microphone in the mixer.
+2. Use the app library to assign games to **Gaming**, Discord to **Chat** and your browser to **Media**. Use **Aux** for anything you want to keep separate. You can also browse to a custom executable.
+3. Once all five devices are ready, Clipify assigns the four outputs and **Microphone** to individual tracks and restarts capture. This happens once. You can change the assignments afterward. The OBS stream mix stays separate.
+
+Closing the mixer window keeps audio routing active. Use its tray icon to reopen it or quit.
 
 ## Trim, mix and share
 
@@ -44,9 +54,9 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 > **Pausing clears the unsaved replay.** Saved clips stay on disk, and Smart Idle leaves full recordings running.
 
-On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. To run at sign-in, enable **Start with Windows** under **System**. Choose **Start minimized to tray** to keep the window hidden.
+On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.2.5
+## Updating to 3.5.0
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 

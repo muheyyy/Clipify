@@ -254,6 +254,9 @@ fn group(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
         });
 }
 fn row(ui: &mut Ui, title: &str, hint: &str, width: f32, control: impl FnOnce(&mut Ui)) {
+    hint_row(ui,title,hint,width,false,control);
+}
+fn hint_row(ui: &mut Ui,title:&str,hint:&str,width:f32,dot:bool,control:impl FnOnce(&mut Ui)){
     let total = ui.available_width();
     let w = width.min(total - 190.);
     let available = total - w - 22.;
@@ -284,6 +287,7 @@ fn row(ui: &mut Ui, title: &str, hint: &str, width: f32, control: impl FnOnce(&m
     }
     let pos = rect.left_center() - vec2(0., block * 0.5);
     let next = pos + vec2(0., heading.size().y + 4.);
+    if dot{ui.painter().circle_filled(pos+vec2(heading.size().x+10.,heading.size().y/2.),4.,rgb(0xff485c));}
     p.galley(pos, heading, ui.visuals().strong_text_color());
     p.galley(next, detail, muted(ui));
     let bounds = Rect::from_min_max(rect.right_top() - vec2(w, 0.), rect.max);
@@ -381,7 +385,7 @@ impl App {
                             "English Deutsch",
                             "monitor buffer replay start duration länge sound preview notification volume ton lautstärke vorschau",
                             "resolution bitrate codec fps bildrate auflösung voreinstellung",
-                            "mic sonar mix mikrofon audio stream",
+                            "mic sonar mix mikrofon audio stream streammix mixer install installieren",
                             "shortcut keys speichern",
                             "folder path ordner spiel",
                             "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert smart idle pause inaktivität ruhemodus",
@@ -523,6 +527,11 @@ let mut rate=c.bitrate_kbps/1000;if ui.add(Slider::new(&mut rate,2..=80).show_va
 row(ui,"Codec",t("H.264 works on more devices. HEVC saves space.","H.264 ist kompatibler. HEVC spart Platz."),150.,|ui|c.codec=if choices(ui,&["H.264","HEVC"],(c.codec==Codec::Hevc)as usize)==1{Codec::Hevc}else{Codec::H264});
 row(ui,"Encoder",t("Selected automatically during capture.","Automatische Auswahl bei Aufnahme."),230.,|ui|{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.add(Label::new(RichText::new(if self.running{&self.stats.encoder.friendly_name}else{t("Automatic","Automatisch")}).color(muted(ui))).truncate());});});});},
 3=>{
+caption(ui,"StreamMix");
+group(ui,|ui|{
+    ui.label(t("Optional virtual devices for Gaming, Chat, Media, Aux and Microphone. Setup restarts replay capture when all five are ready.","Optionale Geräte für Gaming, Chat, Media, Aux und Mikrofon. Die Aufnahme startet neu, sobald alle fünf bereit sind."));
+    self.mixer_setup.settings(ui,&mut self.p.streammix,de);
+});
 caption(ui,t("Audio routing","Audioausgabe"));
 group(ui,|ui|{
 for(title,hint,id)in [(t("Personal mix","Persönlicher Mix"),t("Listen through your headset or speakers.","Auf Kopfhörern oder Lautsprechern hören."),&mut c.monitor_output_device_id),("Stream mix",t("Send selected tracks to one output.","Ausgewählte Spuren an einen Ausgang senden."),&mut c.streamer_output_device_id)]{
@@ -546,7 +555,15 @@ ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
 if ui.button("×").on_hover_text(t("Remove track","Spur entfernen")).clicked(){remove=Some(i);}
 ui.label(format!("{} %",a.volume));
 ui.spacing_mut().slider_width=130.;themes::volume_slider(ui,Slider::new(&mut a.volume,0..=200).show_value(false));});});
-ui.add_space(5.);ui.add(Label::new(RichText::new(source).size(12.).color(muted(ui))).truncate()).on_hover_text(source);
+ui.add_space(5.);
+ComboBox::from_id_salt("track-source").selected_text(source).width(ui.available_width().min(470.)).truncate().show_ui(ui,|ui|{
+ui.selectable_value(&mut a.source,TrackSource::System,t("System audio","Systemaudio"));
+ui.selectable_value(&mut a.source,TrackSource::Mic,t("Default microphone","Standardmikrofon"));
+for d in &self.devices{
+let src=if d.kind=="capture"{TrackSource::Input{device_id:d.id.clone()}}else{TrackSource::Device{device_id:d.id.clone()}};
+ui.selectable_value(&mut a.source,src,&d.name);
+}
+});
 if mic {
     let health = self.stats.track_health.get(i).filter(|h| self.running && h.source == a.source);
     let error = health.and_then(|h| h.error.lock().clone());
@@ -583,7 +600,7 @@ ui.horizontal(|ui|{
 if c.audio_tracks.len()<6{ComboBox::from_id_salt("add").selected_text(t("+  Add audio track","+  Audiospur hinzufügen")).width(210.).truncate().show_ui(ui,|ui|{
 ui.set_max_width(470.);
 for (name,src) in [("System".to_owned(),TrackSource::System),("Mic".to_owned(),TrackSource::Mic)].into_iter().chain(self.devices.iter().map(|d|(d.name.clone(),if d.kind=="render"{TrackSource::Device{device_id:d.id.clone()}}else{TrackSource::Input{device_id:d.id.clone()}}))){if !c.audio_tracks.iter().any(|a|a.source==src)&&ui.selectable_label(false,&name).clicked(){c.audio_tracks.push(track(name,src));}}});}
-if ui.button(t("Refresh devices","Geräte aktualisieren")).clicked(){self.devices=list_audio_devices();}});
+if ui.button(t("Refresh devices","Geräte aktualisieren")).clicked(){self.devices=mixer::ui_devices();}});
 ui.label(RichText::new(t("Using separate Sonar channels? Remove System to avoid recording audio twice.","Bei einzelnen Sonar-Kanälen System entfernen, um doppelten Ton zu vermeiden.")).color(muted(ui)).size(12.));},
 4=>{caption(ui,t("Global shortcuts","Globale Tastenkürzel"));group(ui,|ui|row(ui,t("Save clip","Clip speichern"),t("Click the shortcut, then press a key or combination. Esc cancels.","Klicken und Tastenkombination drücken. Esc bricht ab."),275.,|ui|{
 let picking=shell::picking();
@@ -596,7 +613,7 @@ row(ui,t("Group by active app","Nach App sortieren"),t("Save clips in a subfolde
 6=>{
 caption(ui,t("Startup","Autostart"));
 group(ui,|ui|{
-row(ui,t("Start with Windows","Mit Windows starten"),t("Launch Clipify when you sign in.","Clipify bei der Anmeldung starten."),40.,|ui|{
+hint_row(ui,t("Start with Windows","Mit Windows starten"),t("Launch Clipify when you sign in.","Clipify bei der Anmeldung starten."),40.,self.p.streammix.startup_dots,|ui|{
     let mut enabled=self.login_start;
     switch(ui,&mut enabled);
     if enabled!=self.login_start{
@@ -606,7 +623,7 @@ row(ui,t("Start with Windows","Mit Windows starten"),t("Launch Clipify when you 
         }
     }
 });
-row(ui,t("Start minimized to tray","Im Infobereich starten"),t("Hide the window at sign-in. Manual launches still open normally.","Nur bei der Windows-Anmeldung minimiert starten."),40.,|ui|{
+hint_row(ui,t("Start minimized to tray","Im Infobereich starten"),t("Hide the window at sign-in. Manual launches still open normally.","Nur bei der Windows-Anmeldung minimiert starten."),40.,self.p.streammix.startup_dots,|ui|{
     ui.add_enabled_ui(self.login_start,|ui|switch(ui,&mut self.p.start_minimized));
 });
 });

@@ -1,4 +1,5 @@
 1 ICON "assets/clipify.ico"
+2 ICON "assets/mixer.ico"
 1 VERSIONINFO
 FILEVERSION APP_NUM
 PRODUCTVERSION APP_NUM

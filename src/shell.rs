@@ -52,9 +52,35 @@ unsafe extern "system" fn explorer(
     DefSubclassProc(h, msg, w, l)
 }
 
-unsafe fn menu(h: HWND, de: bool) -> Result<i32> {
+const MIXER_OWNER: PCWSTR = w!("Clipify.StreamMix.Tray");
+const MIXER_ICON:usize=2;
+// winit sets ICON_SMALL for the title bar. Explorer requests ICON_BIG separately.
+pub fn mixer_taskbar_icon(main:isize) {
+    unsafe {
+        let Ok(module)=windows::Win32::System::LibraryLoader::GetModuleHandleW(None) else{return};
+        // LR_SHARED keeps the resource alive for the lifetime of the window.
+        match LoadImageW(module,PCWSTR(MIXER_ICON as _),IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_SHARED) {
+            Ok(icon)=>{
+                let hwnd=HWND(main as _);
+                let _=SendMessageW(hwnd,WM_SETICON,WPARAM(ICON_BIG as usize),LPARAM(icon.0 as isize));
+            }
+            Err(e)=>super::log(&format!("Mixer taskbar icon: {e}")),
+        }
+    }
+}
+pub fn show_mixer(setup:bool) -> bool {
+    unsafe { FindWindowW(w!("STATIC"), MIXER_OWNER).is_ok_and(|h| PostMessageW(h,SHOW,WPARAM(setup as usize),LPARAM(0)).is_ok()) }
+}
+unsafe fn menu(h: HWND, de: bool, mixer:bool) -> Result<i32> {
     let m = CreatePopupMenu()?;
     let result = (|| {
+        if mixer {
+            AppendMenuW(m, MF_STRING,1,w!("Open Clipify Mixer"))?;
+            SetMenuDefaultItem(m,1,0)?;
+            AppendMenuW(m,MF_SEPARATOR,0,None)?;
+            AppendMenuW(m,MF_STRING,4,w!("Quit Mixer and restore routes"))?;
+        }else{
         AppendMenuW(
             m,
             MF_STRING,
@@ -97,6 +123,7 @@ unsafe fn menu(h: HWND, de: bool) -> Result<i32> {
                 w!("&Quit Clipify")
             },
         )?;
+        }
         let mut p = Default::default();
         GetCursorPos(&mut p)?;
         let _ = SetForegroundWindow(h);
@@ -155,6 +182,13 @@ impl Drop for Tray {
 }
 
 pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: isize) -> Tray {
+    start_tray(out,ctx,Some(jobs),main)
+}
+pub fn mixer_tray(out:Sender<Event>,ctx:Context,main:isize)->Tray{
+    start_tray(out,ctx,None,main)
+}
+fn start_tray(out: Sender<Event>, ctx: Context, jobs: Option<Sender<super::Job>>, main: isize) -> Tray {
+    let mixer=jobs.is_none();
     let (tx, rx) = channel::<(u32, bool, bool)>();
     let tray = Tray {
         tx,
@@ -165,7 +199,7 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
         let Ok(h) = CreateWindowExW(
             Default::default(),
             w!("STATIC"),
-            OWNER,
+            if mixer{MIXER_OWNER}else{OWNER},
             WS_POPUP,
             0,
             0,
@@ -186,12 +220,13 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
             uCallbackMessage: TRAY,
             hIcon: LoadIconW(
                 windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(),
-                PCWSTR(1usize as _),
+                PCWSTR((if mixer{MIXER_ICON}else{1usize}) as _),
             )
             .unwrap_or_default(),
             ..Default::default()
         };
-        for (i, v) in "Clipify".encode_utf16().enumerate() {
+        let tip=if mixer{"Clipify Mixer · StreamMix"}else{"Clipify"};
+        for (i, v) in tip.encode_utf16().enumerate() {
             icon.szTip[i] = v;
         }
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -249,17 +284,18 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
             }
             let action = match msg.message {
                 WM_HOTKEY if msg.wParam.0 == id as usize => 3,
+                SHOW if mixer && msg.wParam.0==1 => 5,
                 SHOW => 1,
-                MENU => menu(h, de).unwrap_or_default(),
+                MENU => menu(h, de,mixer).unwrap_or_default(),
                 TRAY if !hooked => match msg.lParam.0 as u32 & 0xffff {
                     WM_LBUTTONUP => 1,
-                    WM_RBUTTONUP | WM_CONTEXTMENU => menu(h, de).unwrap_or_default(),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => menu(h, de,mixer).unwrap_or_default(),
                     _ => 0,
                 },
                 _ => 0,
             };
             match action {
-                1 | 2 | 4 => {
+                1 | 2 | 4 | 5 => {
                     let _ = out.send(Event::Tray(action));
                     let window = HWND(main as _);
                     let _ = ShowWindowAsync(
@@ -273,7 +309,7 @@ pub fn start(out: Sender<Event>, ctx: Context, jobs: Sender<super::Job>, main: i
                     ctx.request_repaint();
                 }
                 3 => {
-                    let _ = jobs.send(super::Job::Save(super::foreground::activity(), group));
+                    if let Some(jobs)=&jobs{let _ = jobs.send(super::Job::Save(super::foreground::activity(), group));}
                     ctx.request_repaint();
                 }
                 _ => {}

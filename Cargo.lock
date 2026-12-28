@@ -414,11 +414,12 @@ dependencies = [
 
 [[package]]
 name = "clipify-native"
-version = "3.2.5"
+version = "3.5.0"
 dependencies = [
  "base64",
  "chrono",
  "color_quant",
+ "cpal",
  "crossbeam-channel",
  "eframe",
  "gif",
@@ -432,9 +433,11 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.20",
  "windows 0.58.0",
  "windows-core 0.58.0",
+ "windows-sys 0.59.0",
  "winreg",
 ]
 

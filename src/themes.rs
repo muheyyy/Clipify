@@ -47,7 +47,7 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = raised;
     }
 }
-fn volume_rail(theme: Theme) -> Color32 {
+pub(super) fn volume_rail(theme: Theme) -> Color32 {
     rgb(match theme {
         Theme::Oled => 0x686872,
         Theme::Midnight => 0x7183a5,
@@ -63,11 +63,19 @@ pub fn volume_slider(ui: &mut Ui, slider: Slider<'_>) -> Response {
     // Limit this contrast adjustment to the slider, leaving buttons untouched.
     let style = ui.style().clone();
     let rail = volume_rail(current(ui));
-    let thumb = if ui.visuals().dark_mode { Color32::WHITE } else { rgb(0x171b28) };
+    let thumb = if ui.visuals().dark_mode {
+        Color32::WHITE
+    } else {
+        rgb(0x171b28)
+    };
     ui.spacing_mut().slider_rail_height = 6.;
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.inactive.bg_fill = rail;
-    for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
         state.fg_stroke = Stroke::new(1.8_f32, thumb);
     }
     let response = ui.add(slider.trailing_fill(true));
@@ -78,13 +86,20 @@ pub fn volume_slider(ui: &mut Ui, slider: Slider<'_>) -> Response {
 #[test]
 fn volume_rails_contrast_with_all_panels() {
     let luminance = |c: Color32| {
-        let [r,g,b,_] = Rgba::from(c).to_array();
-        0.2126*r + 0.7152*g + 0.0722*b
+        let [r, g, b, _] = Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
     };
-    for theme in [Theme::Oled,Theme::Midnight,Theme::Aurora,Theme::Sunset,Theme::Light,Theme::Slate] {
+    for theme in [
+        Theme::Oled,
+        Theme::Midnight,
+        Theme::Aurora,
+        Theme::Sunset,
+        Theme::Light,
+        Theme::Slate,
+    ] {
         let a = luminance(volume_rail(theme));
         let b = luminance(theme.palette().1);
-        assert!((a.max(b)+0.05)/(a.min(b)+0.05) >= 3.);
+        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 3.);
     }
 }
 
@@ -195,4 +210,71 @@ fn restores_custom_accents_after_reload() {
     assert_eq!(restored.accent, [12, 34, 56]);
     select_theme(&mut restored, Theme::Aurora);
     assert_eq!(restored.accent, [Theme::Aurora as u8, 22, 33]);
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+pub(super) struct Appearance {
+    pub theme: Theme,
+    pub accent: [u8; 3],
+    pub compact: bool,
+    pub round: u8,
+}
+
+impl Appearance {
+    pub fn from_pref(p: &Pref) -> Self {
+        Self {
+            theme: p.theme,
+            accent: p.accent,
+            compact: p.compact,
+            round: p.round,
+        }
+    }
+    pub fn apply(self, ctx: &Context) {
+        let [r, g, b] = self.accent;
+        let accent = Color32::from_rgb(r, g, b);
+        let mut v = if self.theme == Theme::Light {
+            Visuals::light()
+        } else {
+            Visuals::dark()
+        };
+        if self.theme != Theme::Light {
+            v.panel_fill = Color32::BLACK;
+            v.window_fill = rgb(0x0c0c0c);
+            v.faint_bg_color = rgb(0x101010);
+            v.widgets.noninteractive.bg_stroke.color = rgb(0x292929);
+            v.widgets.hovered.weak_bg_fill = rgb(0x242424);
+            v.widgets.hovered.bg_fill = rgb(0x303030);
+            v.widgets.active.weak_bg_fill = rgb(0x323232);
+            v.extreme_bg_color = Color32::BLACK;
+            v.widgets.inactive.bg_fill = rgb(0x121212);
+            v.widgets.inactive.fg_stroke.color = rgb(0xd0d5e0);
+            v.widgets.noninteractive.bg_fill = rgb(0x252525);
+            v.widgets.inactive.weak_bg_fill = rgb(0x121212);
+            v.override_text_color = Some(rgb(0xf5f5f5));
+        }
+        self.theme.apply(&mut v);
+        ctx.data_mut(|d| d.insert_temp(Id::new("palette"), self.theme));
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = self.round.into();
+        }
+        v.window_corner_radius = 14.into();
+        v.selection.bg_fill = accent;
+        v.selection.stroke = Stroke::new(1_f32, Color32::WHITE);
+        ctx.set_visuals(v);
+        ctx.layer_painter(LayerId::background()).rect_filled(
+            ctx.screen_rect(),
+            0,
+            self.theme.bar(),
+        );
+        ctx.style_mut(|s| {
+            s.spacing.item_spacing = vec2(9., if self.compact { 4. } else { 8. });
+            s.spacing.button_padding = vec2(12., 7.);
+            s.spacing.interact_size.y = 30.;
+        });
+    }
 }

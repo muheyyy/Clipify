@@ -32,12 +32,16 @@ fn item(ui: &mut Ui, index: usize, title: &str, active: bool, dot: bool) -> bool
     if active {
         pen.rect_stroke(r, 13, Stroke::new(1.7_f32, accent), StrokeKind::Inside);
     }
+    if index==3 {
+        mixer::icon(ui,r.center(),26.);
+    }else{
     settings::symbol(
         ui,
         index,
         r.center(),
         if active { accent } else { settings::muted(ui) },
     );
+    }
     if dot {
         pen.circle_filled(r.right_top() + vec2(-6., 6.), 3.5, rgb(0xff5774));
     }
@@ -84,6 +88,16 @@ pub fn rail(app: &mut App, ctx: &Context) {
             {
                 app.settings = false;
                 app.stars = true;
+            }
+            if item(ui, 3, "StreamMix · Clipify Mixer", false, false) {
+                if let Err(e) = std::env::current_exe().and_then(|path| {
+                    let mut cmd=std::process::Command::new(path);
+                    cmd.arg("--mixer");
+                    if app.p.streammix.opted_in {cmd.arg("--setup");}
+                    cmd.spawn()
+                }) {
+                    app.notice = e.to_string();
+                }
             }
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 ui.add_space(6.);
