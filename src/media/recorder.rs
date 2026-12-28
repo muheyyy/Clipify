@@ -144,8 +144,6 @@ pub struct RecorderConfig {
     /// One entry per MP4 audio track (system, mic, specific apps…).
     pub audio_tracks: Vec<crate::media::audio::TrackSpec>,
     #[serde(default)]
-    pub streamer_output_device_id: String,
-    #[serde(default)]
     pub monitor_output_device_id: String,
     pub output_dir: PathBuf,
     /// Per-game subfolder the next flush lands in (None = output root).
@@ -166,7 +164,6 @@ impl Default for RecorderConfig {
             prefer_duplication: false,
             display_name: None,
             audio_tracks: Vec::new(),
-            streamer_output_device_id: String::new(),
             monitor_output_device_id: String::new(),
             output_dir: default_output_dir(),
             output_subfolder: None,
@@ -800,7 +797,6 @@ impl CaptureEngine {
                 cfg.audio_tracks.clone(),
                 gains,
                 health,
-                cfg.streamer_output_device_id.clone(),
                 cfg.monitor_output_device_id.clone(),
                 self.shared.clock_origin.load(Ordering::Acquire),
                 Arc::clone(&self.shared.ring),
@@ -1630,7 +1626,7 @@ mod win {
             cfg.output_dir = dir;
             cfg.audio_tracks = ["Mic 24","Mic 32"].iter().map(|name| audio::TrackSpec {
                 name:name.to_string(), source:audio::TrackSource::Mic, volume:100,noise_suppression:false,
-                send_to_stream:false,stream_volume:100,send_to_monitor:false,monitor_volume:100,
+                send_to_monitor:false,monitor_volume:100,
             }).collect();
         }
         engine.shared.running.store(true,Ordering::Release);

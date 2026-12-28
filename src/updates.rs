@@ -119,6 +119,8 @@ pub enum State {
     Failed,
 }
 pub struct Updates {
+    running: bool,
+    busy: bool,
     show_dialog: bool,
     announce: bool,
     state: State,
@@ -128,6 +130,8 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         Self {
+            running:false,
+            busy:false,
             show_dialog: false,
             announce: false,
             state: State::Idle,
@@ -137,6 +141,7 @@ impl Default for Updates {
     }
 }
 impl Updates {
+    pub fn session(&mut self,running:bool,busy:bool){self.running=running;self.busy=busy;}
     fn start(&mut self, version: Option<String>) {
         self.last = Some(Instant::now());
         self.state = if version.is_some() {
@@ -248,7 +253,11 @@ impl Updates {
                 }
             }
             State::Ready(v) => {
-                ui.label(t("Save your replay first. Installing closes Clipify and clears the replay buffer.","Speichere zuerst deinen Clip. Die Installation schließt Clipify und leert den Replay-Puffer."));
+                if self.busy{
+                    ui.label(t("Finish recording, editing or driver setup before installing.","Beende zuerst Aufnahme, Bearbeitung oder Treiberinstallation."));
+                    return false;
+                }
+                ui.label(t("Save your replay first. Clipify and Mixer will close and restart automatically. Audio will pause briefly.","Speichere zuerst deinen Clip. Clipify und Mixer starten automatisch neu. Der Ton pausiert kurz."));
                 if ui
                     .button(format!(
                         "{} v{v}",
@@ -256,7 +265,7 @@ impl Updates {
                     ))
                     .clicked()
                 {
-                    match launch(v) {
+                    match launch(v,self.running) {
                         Ok(()) => return true,
                         Err(e) => {
                             log(&e);
@@ -315,12 +324,17 @@ fn update_dialog_only_announces_once() {
     draw(&mut updates,false,true);
     assert!(!updates.show_dialog);
     updates.state = State::Ready("3.0.7".into());
+    updates.session(true,true);
+    assert!(updates.busy && updates.running);
     updates.show_dialog = true;
     draw(&mut updates,false,true);
     assert!(updates.show_dialog);
+    updates.session(false,false);
+    draw(&mut updates,false,false);
+    assert!(!updates.busy && !updates.running);
 }
 
-fn launch(v: &str) -> Result<()> {
+fn launch(v: &str,running:bool) -> Result<()> {
     let helper = dir().join("ClipifyUpdate.exe");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     fs::copy(&exe, &helper).map_err(|e| e.to_string())?;
@@ -329,11 +343,12 @@ fn launch(v: &str) -> Result<()> {
         .arg(v)
         .arg(std::process::id().to_string())
         .arg(exe)
+        .arg(if running{"--start-recording"}else{"--replay-paused"})
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-fn install(v: &str, pid: u32) -> Result<()> {
+fn install(v: &str, pid: u32, restore_mixer:&mut bool) -> Result<()> {
     use windows::Win32::{Foundation::*, System::Threading::*};
     if !newer(v) {
         return Err("Invalid update version".into());
@@ -360,17 +375,14 @@ fn install(v: &str, pid: u32) -> Result<()> {
         .map_err(|e| e.to_string())?;
     let sig = fs::read(dir().join(format!("{}.sig", name(v)))).map_err(|e| e.to_string())?;
     verify(v, &bytes, &sig)?;
-    let status = system("msiexec.exe")
-        .arg("/i")
-        .arg(&file)
-        .args(["/passive", "/norestart", "/L*v"])
-        .arg(home().join("update.log"))
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !matches!(status.code(), Some(0 | 3010)) {
-        return Err(format!("Installer exited {status}"));
+    *restore_mixer=shell::stop_mixer_for_update()?;
+    let code=crate::msi::run(&file,&home().join("update.log"),true)?;
+    match code{
+        0=>Ok(()),
+        3010=>{log("Update installed. Windows restart required.");Ok(())},
+        1602=>Err("Update cancelled. Reopening Clipify.".into()),
+        _=>Err(format!("Installer exited {code}. See update.log")),
     }
-    Ok(())
 }
 pub fn helper() -> bool {
     let mut args = std::env::args_os().skip(1);
@@ -388,7 +400,9 @@ pub fn helper() -> bool {
     };
     let installed = PathBuf::from(std::env::var_os("ProgramFiles").unwrap())
         .join("Clipify Native/clipify-native.exe");
-    let ok = match install(&v, pid) {
+    let replay=args.next().filter(|a|a=="--start-recording" || a=="--replay-paused");
+    let mut restore_mixer=false;
+    let ok = match install(&v, pid,&mut restore_mixer) {
         Ok(()) => true,
         Err(e) => {
             log(&e);
@@ -398,6 +412,8 @@ pub fn helper() -> bool {
     let exe = if ok { installed } else { old };
     if exe.is_absolute() && exe.file_name() == Some(std::ffi::OsStr::new("clipify-native.exe")) {
         let mut cmd = Command::new(exe);
+        if let Some(flag)=replay{cmd.arg(flag);}
+        if restore_mixer{cmd.arg("--restore-mixer");}
         if !ok {
             cmd.arg("--update-failed");
         }

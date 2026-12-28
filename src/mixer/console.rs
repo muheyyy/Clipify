@@ -1,5 +1,5 @@
+use super::setup::LABELS;
 use super::*;
-const LABELS: [&str; 5] = ["Gaming", "Chat", "Media", "Aux", "Microphone"];
 fn tint(i: usize) -> Color32 {
     rgb(COLORS.get(i).copied().unwrap_or(ORANGE))
 }
@@ -188,11 +188,10 @@ pub(super) fn verify_media_meter(peak: u32) {
 impl Preview {
     pub(super) fn meters(&mut self) {
         let v = &self.voice;
-        for i in 0..7 {
+        for i in 0..5 {
             let n = match i {
-                4 => v.signal.swap(0, Relaxed),
-                5 => v.raw.swap(0, Relaxed),
-                6 => v.stream_peak.swap(0, Relaxed),
+                3 => v.signal.swap(0, Relaxed),
+                4 => v.raw.swap(0, Relaxed),
                 _ => self
                     .host
                     .as_ref()
@@ -203,83 +202,275 @@ impl Preview {
     }
     pub(super) fn navigation(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (i, s) in ["Mixer", "Microphone", "Apps", "Stream mix", "Devices"]
-                .iter()
-                .enumerate()
-            {
-                let mut title = RichText::new(*s).size(15.).strong();
-                if self.panel == i {
-                    title = title.color(contrast_ink(ui.visuals().selection.bg_fill));
-                }
-                if ui.selectable_label(self.panel == i, title).clicked() {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(32.), Sense::hover());
+            icon(ui, r.center(), 32.);
+            ui.label(
+                RichText::new("Clipify Mixer")
+                    .family(heading_family())
+                    .size(21.),
+            );
+            ui.label(
+                RichText::new("Experimental")
+                    .size(12.)
+                    .color(readable(ui, tint(3))),
+            );
+            ui.add_space(16.);
+            for (i, title) in ["Mixer", "Devices", "Apps"].iter().enumerate() {
+                let selected = self.panel == i;
+                let (r, response) = ui.allocate_exact_size(vec2(112., 38.), Sense::click());
+                if response.clicked() {
                     self.panel = i;
                 }
+                let accent = readable(ui, ui.visuals().selection.bg_fill);
+                let ink = if selected {
+                    accent
+                } else if response.hovered() {
+                    ui.visuals().strong_text_color()
+                } else {
+                    settings::muted(ui)
+                };
+                let p = ui.painter();
+                if selected || response.hovered() {
+                    p.rect_filled(
+                        r,
+                        10,
+                        settings::surface(ui)
+                            .lerp_to_gamma(ink, if selected { 0.16 } else { 0.06 }),
+                    );
+                }
+                if selected {
+                    p.rect_filled(
+                        Rect::from_center_size(r.center_bottom() - vec2(0., 1.), vec2(46., 2.)),
+                        1,
+                        accent,
+                    );
+                }
+                let o = r.left_center() + vec2(20., 0.);
+                let stroke = Stroke::new(1.6_f32, ink);
+                match i {
+                    0 => {
+                        for (x, y) in [(-6., -3.), (0., 3.), (6., -1.)] {
+                            p.line_segment([o + vec2(x, -7.), o + vec2(x, 7.)], stroke);
+                            p.circle_filled(o + vec2(x, y), 2.3, ink);
+                        }
+                    }
+                    1 => {
+                        p.circle_stroke(o, 6., stroke);
+                        p.rect_filled(
+                            Rect::from_center_size(o + vec2(0., 4.), vec2(10., 7.)),
+                            0,
+                            if selected || response.hovered() {
+                                settings::surface(ui)
+                                    .lerp_to_gamma(ink, if selected { 0.16 } else { 0.06 })
+                            } else {
+                                ui.visuals().panel_fill
+                            },
+                        );
+                        for x in [-6., 6.] {
+                            p.rect_filled(
+                                Rect::from_center_size(o + vec2(x, 4.), vec2(4., 8.)),
+                                2,
+                                ink,
+                            );
+                        }
+                    }
+                    _ => {
+                        for x in [-4., 4.] {
+                            for y in [-4., 4.] {
+                                p.rect_stroke(
+                                    Rect::from_center_size(o + vec2(x, y), vec2(6., 6.)),
+                                    2,
+                                    stroke,
+                                    StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+                }
+                p.text(
+                    r.left_center() + vec2(37., 0.),
+                    Align2::LEFT_CENTER,
+                    *title,
+                    FontId::proportional(15.),
+                    ink,
+                );
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.plan.active {
+                    if ui
+                        .button("Stop routing")
+                        .on_hover_text(
+                            "Restore previous app outputs. Reopen closed apps to restore them.",
+                        )
+                        .clicked()
+                    {
+                        self.plan.active = false;
+                        self.resume_routes = false;
+                    }
+                } else if self.host.is_some()
+                    && self.ready
+                    && !self.resume_routes
+                    && self.snapshot.available
+                    && self.device_status.is_empty()
+                {
+                    if action(ui, "Resume routing") {
+                        self.plan.active = true;
+                    }
+                }
+                let (status, color) = if self.plan.active {
+                    ("Routing on", tint(2))
+                } else if self.installing.is_some() {
+                    ("Installing", tint(1))
+                } else if self.host.is_none() {
+                    ("Setup", tint(3))
+                } else if self.resume_routes && self.processing.input.is_empty() {
+                    ("Select mic", tint(3))
+                } else if self.resume_routes && self.ready && !self.voice.connected.load(Relaxed) {
+                    ("Check mic", tint(3))
+                } else if self.resume_routes {
+                    ("Connecting", tint(1))
+                } else {
+                    ("Paused", tint(3))
+                };
+                ui.label(RichText::new(status).color(readable(ui, color)).size(13.));
+                let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4., color);
+            });
         });
+        ui.add_space(9.);
         ui.separator();
+        ui.add_space(9.);
     }
     pub(super) fn page(&mut self, ui: &mut Ui) {
-        if self.panel != 4 && !self.message.is_empty() && self.host.is_some() {
-            ui.colored_label(readable(ui, rgb(ORANGE)), &self.message);
+        if self.panel != 1 && !self.message.is_empty() && self.host.is_some() {
+            note(ui, &self.message);
         }
         match self.panel {
             0 if self.host.is_some() => self.strips(ui),
-            1 => self.mic_page(ui),
+            0 if self.auto_open => {
+                ui.spinner();
+                note(ui, "Connecting devices…");
+            }
+            0 => {
+                card(ui, |ui| {
+                    ui.heading("Connect your audio");
+                    if action(ui, "Go to Devices") {
+                        self.panel = 1;
+                    }
+                });
+            }
             2 => self.apps(ui),
-            3 => self.stream_page(ui),
             _ => {
                 self.driver(ui);
+                if self.snapshot.driver {
+                    self.mic_page(ui);
+                    self.echo_guard(ui);
+                }
                 if self.host.is_none() {
-                    self.channels(ui);
+                    ui.collapsing("Advanced · Use existing outputs", |ui| {
+                        self.channels(ui);
+                        let valid = self.snapshot.available
+                            && self
+                                .plan
+                                .rules
+                                .outputs
+                                .iter()
+                                .any(|id| self.snapshot.outputs.iter().any(|d| d.id == *id));
+                        ui.horizontal(|ui| {
+                            if ui.button("Match Sonar outputs").clicked() {
+                                for (i, label) in NAMES.iter().enumerate() {
+                                    if let Some(d) = self.snapshot.outputs.iter().find(|d| {
+                                        let s = d.name.to_lowercase();
+                                        s.contains("sonar") && s.contains(&label.to_lowercase())
+                                    }) {
+                                        self.plan.rules.outputs[i] = d.id.clone();
+                                    }
+                                }
+                            }
+                            if ui
+                                .add_enabled(
+                                    valid && !self.plan.active,
+                                    Button::new("Apply routes"),
+                                )
+                                .clicked()
+                            {
+                                self.confirm_routes = true;
+                            }
+                        });
+                    });
+                } else if !self.plan.active {
+                    ui.collapsing("Advanced", |ui| {
+                        if ui.button("Stop outputs").clicked() {
+                            self.stop_host();
+                            self.plan.rules.outputs = self.last.clone();
+                            self.message.clear();
+                        }
+                    });
                 }
             }
         }
     }
     fn strips(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            note(ui, "LISTENING ON");
-            ui.label(&self.output);
+            note(ui, "Output");
+            if ui
+                .button(&self.output)
+                .on_hover_text("Change headset")
+                .clicked()
+            {
+                self.panel = 1;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Manage apps").clicked() {
                     self.filter.clear();
                     self.panel = 2;
                 }
-                note(ui, "Click an app to change its channel");
             });
         });
-        ui.columns(5, |cols| {
+        ui.add_space(6.);
+        ui.columns(4, |cols| {
             for (i, column) in cols.iter_mut().enumerate() {
                 let color = readable(column, tint(i));
                 card(column, |ui| {
-                    ui.set_min_height(478.);
+                    ui.set_min_height(452.);
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
+                    ui.painter().rect_filled(r, 2, color);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(LABELS[i])
-                                .family(heading_family())
-                                .size(19.)
-                                .color(color),
-                        );
-                        let mut gain = if i == 4 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(
+                                ((ui.available_width() - if i == 3 { 158. } else { 115. }) * 0.5)
+                                    .max(0.),
+                            );
+                            editor::icon(ui, i);
+                            ui.label(
+                                RichText::new(LABELS[i])
+                                    .family(heading_family())
+                                    .size(19.)
+                                    .color(color),
+                            );
+                        });
+                        let mut gain = if i == 3 {
                             self.processing.gain
                         } else {
                             self.volumes[i] as i32
                         };
                         ui.label(
-                            RichText::new(if i == 4 {
+                            RichText::new(if i == 3 {
                                 format!("{gain:+} dB")
                             } else {
                                 format!("{gain}%")
                             })
                             .size(16.),
                         );
-                        let (min, max) = if i == 4 { (-20, 20) } else { (0, 100) };
+                        let (min, max) = if i == 3 { (-20, 20) } else { (0, 100) };
                         fader(ui, &mut gain, min, max, self.levels[i], color);
-                        if i == 4 {
+                        if i == 3 {
                             self.processing.gain = gain;
                         } else {
                             self.volumes[i] = gain as u32;
                         }
-                        let muted = if i == 4 {
+                        let muted = if i == 3 {
                             self.voice.mute.load(Relaxed)
                         } else {
                             self.muted[i]
@@ -296,7 +487,7 @@ impl Preview {
                             )
                             .clicked()
                         {
-                            if i == 4 {
+                            if i == 3 {
                                 self.voice.mute.store(!muted, Relaxed);
                                 self.voice.test.store(0, Relaxed);
                             } else {
@@ -305,13 +496,13 @@ impl Preview {
                         }
                     });
                     ui.separator();
-                    if i == 4 {
+                    if i == 3 {
                         note(
                             ui,
                             if self.voice.connected.load(Relaxed) {
-                                "INPUT CONNECTED"
+                                "Connected"
                             } else {
-                                "CHECK INPUT"
+                                "Check microphone"
                             },
                         );
                         ui.add(Label::new(&self.processing.input).truncate())
@@ -326,7 +517,7 @@ impl Preview {
                                 continue;
                             }
                             if count == 0 {
-                                note(ui, "ASSIGNED APPS");
+                                note(ui, "Apps");
                             }
                             count += 1;
                             let tex = self
@@ -339,7 +530,9 @@ impl Preview {
                                 } else {
                                     ui.colored_label(color, "●");
                                 }
-                                let title = a.exe.trim_end_matches(".exe");
+                                let title = catalog::lookup(&a.exe.to_lowercase())
+                                    .map(|p| p.0)
+                                    .unwrap_or_else(|| a.exe.trim_end_matches(".exe"));
                                 if ui
                                     .add(Button::new(title).truncate())
                                     .on_hover_text(
@@ -357,22 +550,23 @@ impl Preview {
                             });
                         }
                         if count == 0 {
-                            note(ui, "No apps assigned");
+                            note(ui, "No active apps");
                         }
                     }
                 });
             }
         });
-        note(ui,"Faders control your headphones. Stream levels are independent. Microphone gain and mute apply to both virtual inputs.");
     }
 
     fn mic_page(&mut self, ui: &mut Ui) {
         let v = &self.voice;
         let active = self.host.is_some() && v.connected.load(Relaxed);
         card(ui, |ui| {
-            ui.heading("Clipify Microphone");
-            note(ui,"Choose your physical mic here. In Discord, select Clipify Microphone as the input and turn off extra noise suppression for the first test.");
             ui.horizontal(|ui| {
+                ui.add_sized(
+                    [144., 32.],
+                    Label::new(RichText::new("Microphone").strong()),
+                );
                 ComboBox::from_id_salt("physical-mic")
                     .width(420.)
                     .truncate()
@@ -398,14 +592,7 @@ impl Preview {
                         }
                     });
                 let mute = v.mute.load(Relaxed);
-                if ui
-                    .button(if mute {
-                        "Unmute microphone"
-                    } else {
-                        "Mute microphone"
-                    })
-                    .clicked()
-                {
+                if ui.button(if mute { "Unmute" } else { "Mute" }).clicked() {
                     v.mute.store(!mute, Relaxed);
                     v.test.store(0, Relaxed);
                 }
@@ -413,69 +600,133 @@ impl Preview {
             if self.host.is_none() {
                 note(
                     ui,
-                    "Start the outputs under Devices to enable the microphone.",
+                    "Select a headset and mic to start routing automatically.",
                 );
             } else if !active {
                 ui.colored_label(readable(ui, rgb(ORANGE)), v.error.lock().as_str());
             }
             ui.columns(2, |cols| {
-                note(&mut cols[0], "RAW INPUT");
-                meter(&mut cols[0], self.levels[5], rgb(0x64acf8));
-                note(&mut cols[1], "PROCESSED VOICE");
-                meter(&mut cols[1], self.levels[4], tint(4));
+                note(&mut cols[0], "Input");
+                meter(&mut cols[0], self.levels[4], rgb(0x64acf8));
+                note(&mut cols[1], "After effects");
+                meter(&mut cols[1], self.levels[3], tint(3));
             });
         });
-        ui.columns(2,|cols|{
- card(&mut cols[0],|ui|{
- ui.heading("Voice processing");
- ui.add(Slider::new(&mut self.processing.gain,-20..=20).suffix(" dB").text("Gain"));
- ui.checkbox(&mut self.processing.denoise,"AI noise suppression");
- note(ui,"Runs locally using RNNoise. Reduces steady background noise.");
- ui.checkbox(&mut self.processing.gate,"Noise gate");
- ui.add_enabled(self.processing.gate,Slider::new(&mut self.processing.threshold,-80..=-10).suffix(" dB").text("Open threshold"));
- ui.checkbox(&mut self.processing.compress,"Compressor");
- note(ui,"Softens louder peaks so speech stays more even.");
- });
- card(&mut cols[1],|ui|{
- ui.heading("Mic test");
- note(ui,"Speak for four seconds. You’ll hear the processed recording once through your listening device. Nothing is saved to disk.");
- let phase=v.test.load(Relaxed);
- if phase==0{
- ui.add_enabled_ui(active&&!v.mute.load(Relaxed),|ui|{if action(ui,"Start mic test"){v.test.store(1,Relaxed);}});
- }else{
- ui.colored_label(readable(ui,tint(4)),if phase==3{"Playing back…"}else{"Listening…"});
- if ui.button("Cancel test").clicked(){v.test.store(0,Relaxed);}
- }
- note(ui,"The test leaves your live microphone connected. Leave calls before testing if you want privacy.");
- });
- });
-    }
-    fn stream_page(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
-            ui.heading("Clipify Stream");
-            note(ui,"Select this input in OBS to capture a separate mix. For calls, use Clipify Microphone to avoid sending people their own voices.");
-            let mut on = self.voice.streaming.load(Relaxed);
-            ui.add_enabled_ui(self.host.is_some(), |ui| {
-                if ui
-                    .checkbox(&mut on, "Send audio to Clipify Stream")
-                    .changed()
-                {
-                    self.voice.streaming.store(on, Relaxed);
-                }
+        ui.columns(2, |cols| {
+            card(&mut cols[0], |ui| {
+                ui.heading("Voice effects");
+                ui.add(
+                    Slider::new(&mut self.processing.gain, -20..=20)
+                        .suffix(" dB")
+                        .text("Gain"),
+                );
+                ui.checkbox(&mut self.processing.denoise, "AI noise suppression");
+                ui.checkbox(&mut self.processing.gate, "Noise gate");
+                ui.add_enabled(
+                    self.processing.gate,
+                    Slider::new(&mut self.processing.threshold, -80..=-10)
+                        .suffix(" dB")
+                        .text("Open threshold"),
+                );
+                ui.checkbox(&mut self.processing.compress, "Compressor");
             });
-            meter(ui, self.levels[6], tint(2));
-            ui.separator();
-            ui.spacing_mut().slider_width = ui.available_width() * 0.55;
-            for (i, n) in LABELS.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [140., 30.],
-                        Label::new(RichText::new(*n).color(readable(ui, tint(i)))),
+            card(&mut cols[1], |ui| {
+                ui.heading("Mic test");
+                note(ui, "Speak for 4 seconds to hear your processed voice.");
+                let phase = v.test.load(Relaxed);
+                if phase == 0 {
+                    ui.add_enabled_ui(active && !v.mute.load(Relaxed), |ui| {
+                        if action(ui, "Start mic test") {
+                            v.test.store(1, Relaxed);
+                        }
+                    });
+                } else {
+                    ui.colored_label(
+                        readable(ui, tint(3)),
+                        if phase == 3 {
+                            "Playing back…"
+                        } else {
+                            "Listening…"
+                        },
                     );
-                    ui.add(Slider::new(&mut self.processing.sends[i], 0..=100).suffix("%"));
-                });
-            }
-            note(ui,"Set a send to 0% to exclude it. Muting a playback channel in Mixer only silences your headphones. Stream starts off each time.");
+                    if ui.button("Cancel test").clicked() {
+                        v.test.store(0, Relaxed);
+                    }
+                }
+                note(ui, "Your mic stays live during calls.");
+            });
         });
+    }
+    fn echo_guard(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.processing.echo_guard, "Discord Echo Guard");
+                note(
+                    ui,
+                    if !self.processing.echo_guard {
+                        "Off"
+                    } else if self.host.is_none() {
+                        "Start mixer outputs"
+                    } else {
+                        match self.voice.echo_status.load(Relaxed) {
+                            1 => "Active",
+                            2 => "Checking devices…",
+                            _ => "Waiting for Discord",
+                        }
+                    },
+                );
+            });
+            ui.horizontal_wrapped(|ui|{
+                note(ui,"Discord output");
+                ui.colored_label(readable(ui,tint(1)),"Clipify (Chat)");
+                ui.add_space(16.);
+                note(ui,"Discord input");
+                ui.colored_label(readable(ui,tint(3)),"Clipify (Microphone)");
+            }).response.on_hover_text("Echo Guard mutes Discord’s direct headset session. Send games and music through Gaming or Media to include them in a stream.");
+        });
+    }
+}
+
+#[test]
+fn mixer_layout_fits_minimum_width() {
+    let ctx = Context::default();
+    setup_fonts(&ctx);
+    let mut app = Preview::new(false);
+    app.plan.rules.overrides.clear();
+    app.plan.rules.overrides.insert("discord.exe".into(), 1);
+    app.output = "Headphones".into();
+    app.processing.input = "Microphone".into();
+    for theme in [themes::Theme::Slate, themes::Theme::Light] {
+        app.appearance.value.theme = theme;
+        app.appearance.value.apply(&ctx);
+        for (page, driver) in [(1, false), (0, true), (1, true), (2, true)] {
+            app.panel = page;
+            app.snapshot.driver = driver;
+            app.plan.active = driver;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(980., 800.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .frame(Frame::new().inner_margin(22))
+                        .show(ctx, |ui| {
+                            let width = ui.available_width();
+                            app.navigation(ui);
+                            if page == 0 {
+                                app.strips(ui)
+                            } else {
+                                app.page(ui)
+                            }
+                            assert!(
+                                ui.min_rect().width() <= width + 1.,
+                                "page {page} {driver} width {} > {width}",
+                                ui.min_rect().width()
+                            );
+                        });
+                },
+            );
+        }
     }
 }

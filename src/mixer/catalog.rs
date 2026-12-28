@@ -135,9 +135,9 @@ pub struct Library {
 impl Library {
     pub fn toggle(&mut self, ui: &mut Ui) {
         let label = if self.expanded {
-            "Hide library"
+            "Close library"
         } else {
-            "App library"
+            "+ Add app"
         };
         if ui
             .selectable_label(self.expanded, label)

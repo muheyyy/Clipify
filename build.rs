@@ -45,4 +45,7 @@ fn main() {
         .expect("Install Windows SDK or set RC to rc.exe");
     assert!(status.success(), "Could not compile Windows resources");
     println!("cargo:rustc-link-arg-bin=clipify-native={}", out.display());
+    if env::var_os("CARGO_FEATURE_SETUP_EXE").is_some() {
+        println!("cargo:rustc-link-arg-bin=clipify-setup={}", out.display());
+    }
 }

@@ -6,34 +6,33 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.2 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.2/Clipify-Native-3.5.2-x64.msi)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.2) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.3 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.3/Clipify-Setup-3.5.3-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.3) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.2** · [StreamMix](#streammix) adds Discord Direct and restores distinct Microphone and Stream labels when Windows registers devices late.
+**New in 3.5.3** · [Clipify Mixer](#clipify-mixer) adds one-click app routing and Discord Echo Guard. Windows users can now launch setup directly from the EXE.
 
 ## Save your first clip
 
-1. **Install Clipify.** Run the Windows x64 MSI and open **Clipify** from Start. On a fresh install, replay capture starts automatically. Windows may show an unknown publisher prompt because the MSI has no Authenticode certificate.
+1. **Install Clipify.** Run the Windows x64 Setup EXE, approve the administrator prompt and open **Clipify** from Start. On a fresh install, replay capture starts automatically. Windows may show an unknown publisher prompt because the installers have no Authenticode certificate.
 2. **Choose what to capture.** Click the sliders at the bottom left. In **Settings → Capture**, choose your monitor and how much history to keep, from **5 seconds to 10 minutes**.
 3. **Check your sound.** In **Audio tracks**, add your playback devices and microphone. Speak and check the live microphone meter before you play.
 4. **Save a replay.** Once the library shows **Running**, press **Ctrl + Shift + F8** or click **Save clip**. Change the shortcut under **Hotkeys**. Use **Folder** to find the original MP4.
 
 > **Using SteelSeries Sonar?** Route your apps to different Sonar channels first. For example, send VALORANT to Gaming, Discord to Chat and Spotify to Media. In Clipify, add those outputs and the Sonar microphone individually. Keep Sonar routing active and disable any system mix that captures the same audio twice.
 
-## StreamMix
+## Clipify Mixer
 
 > **Clipify Mixer is experimental.** Check your microphone and playback devices and make a short test clip before streaming. You can use Clipify without the mixer.
 
-Accept the mixer prompt or open **Settings → Audio Tracks → StreamMix**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
+Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
 
-1. Choose your headphones or speakers and your physical microphone in the mixer.
-2. Use the app library to assign games to **Gaming**, Discord to **Chat** and your browser to **Media**. Use **Aux** for anything you want to keep separate. You can also browse to a custom executable.
-3. Once all five devices are ready, Clipify assigns the four outputs and **Microphone** to individual tracks and restarts capture. This happens once. You can change the assignments afterward. The OBS stream mix stays separate.
+1. Under **Devices**, choose your headset and physical microphone. Routing starts automatically when both are ready.
+2. Open **Apps** to change a channel or use **Add app** for a custom executable.
+3. Check **Gaming**, **Chat**, **Media** and **Microphone** under **Audio Tracks**. Setup assigns them once and restarts capture.
+4. In Discord, select **Clipify (Chat)** as output and **Clipify (Microphone)** as input. Echo Guard is enabled by default. Check your stream with a listener.
 
-Closing the mixer window keeps audio routing active. Use its tray icon to reopen it or quit.
-
-**Discord Direct** helps prevent voice chat from playing twice during Discord screen sharing. With the mixer running and your Clipify Chat track configured, enable **Settings → Audio Tracks → Discord direct** and choose your physical headphones in Discord. Adjust voice volume in Discord. The Chat track now records Discord, PTB and Canary only. It bypasses Clipify's live monitor and stream sends. Turn the option off with Mixer running to restore the virtual Chat track.
+Closing the Mixer window keeps routing active. Use its tray icon to reopen it or quit. If you previously used Aux or Stream Mix, choose another source in your apps or OBS.
 
 ## Trim, mix and share
 
@@ -60,13 +59,15 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.2
+## Updating to 3.5.3
+
+> **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. Future in-app updates from 3.5.3 close both apps automatically.
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 
 - **From 3.x**, open **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown. Automatic checks run at startup and every six hours by default.
 - **From 2.x**, save your replay, quit the tray app and run the Windows MSI once. The installer replaces earlier MSI installations. Portable copies remain separate.
-- **Manual downloads** only need the MSI. The in-app updater uses the accompanying signature file to verify the version and installer before running it.
+- **Manual downloads** only need the Setup EXE. Quit both apps first. The in-app updater uses the accompanying signature file to verify the version and installer before running it.
 
 [Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
 

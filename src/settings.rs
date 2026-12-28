@@ -385,7 +385,7 @@ impl App {
                             "English Deutsch",
                             "monitor buffer replay start duration länge sound preview notification volume ton lautstärke vorschau",
                             "resolution bitrate codec fps bildrate auflösung voreinstellung",
-                            "mic sonar mix mikrofon audio stream streammix mixer install installieren",
+                            "mic sonar mix mikrofon audio mixer install installieren",
                             "shortcut keys speichern",
                             "folder path ordner spiel",
                             "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert smart idle pause inaktivität ruhemodus",
@@ -527,23 +527,17 @@ let mut rate=c.bitrate_kbps/1000;if ui.add(Slider::new(&mut rate,2..=80).show_va
 row(ui,"Codec",t("H.264 works on more devices. HEVC saves space.","H.264 ist kompatibler. HEVC spart Platz."),150.,|ui|c.codec=if choices(ui,&["H.264","HEVC"],(c.codec==Codec::Hevc)as usize)==1{Codec::Hevc}else{Codec::H264});
 row(ui,"Encoder",t("Selected automatically during capture.","Automatische Auswahl bei Aufnahme."),230.,|ui|{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.add(Label::new(RichText::new(if self.running{&self.stats.encoder.friendly_name}else{t("Automatic","Automatisch")}).color(muted(ui))).truncate());});});});},
 3=>{
-caption(ui,t("StreamMix · Experimental","StreamMix · Experimentell"));
+caption(ui,t("Clipify Mixer · Experimental","Clipify Mixer · Experimentell"));
 group(ui,|ui|{
-    ui.label(t("Optional virtual devices for Gaming, Chat, Media, Aux and Microphone. Setup restarts replay capture when all five are ready.","Optionale Geräte für Gaming, Chat, Media, Aux und Mikrofon. Die Aufnahme startet neu, sobald alle fünf bereit sind."));
-    self.mixer_setup.settings(ui,&mut self.p.streammix,de);
-    let direct=mixer::setup::direct_chat(&c.audio_tracks);
-    let mut enabled=direct;
-    if self.p.streammix.assigned || direct {
-        let changed=ui.checkbox(&mut enabled,t("Discord direct • prevent stream echo","Discord direkt • Stream-Echo vermeiden")).changed();
-        ui.label(t("Set Discord output to your physical headphones or Default. Chat records Discord apps only. Adjust volume in Discord. Changing this restarts capture.","In Discord das Headset oder Standard auswählen. Chat nimmt nur Discord-Apps auf. Lautstärke in Discord regeln. Die Änderung startet die Aufnahme neu."));
-        if changed && !mixer::setup::switch_chat(&mut c.audio_tracks,&mixer::setup::slots(&self.devices)[1],enabled){
-            self.mixer_setup.status=t("Start Mixer and check the Clipify Chat track first.","Mixer starten und die Clipify-Chat-Spur prüfen.").into();
-        }
+    if !self.p.streammix.assigned {
+        ui.label(t("Record games, chat, media and your mic separately.","Spiel, Chat, Medien und Mikrofon getrennt aufnehmen."));
+        ui.small(t("The SAR driver needs admin approval. Setup restarts capture and clears your unsaved replay.","Der SAR-Treiber benötigt Administratorrechte. Die Einrichtung startet die Aufnahme neu und leert den Replay-Puffer."));
     }
+    self.mixer_setup.settings(ui,&mut self.p.streammix,de);
 });
 caption(ui,t("Audio routing","Audioausgabe"));
 group(ui,|ui|{
-for(title,hint,id)in [(t("Personal mix","Persönlicher Mix"),t("Listen through your headset or speakers.","Auf Kopfhörern oder Lautsprechern hören."),&mut c.monitor_output_device_id),("Stream mix",t("Send selected tracks to one output.","Ausgewählte Spuren an einen Ausgang senden."),&mut c.streamer_output_device_id)]{
+{let (title,hint,id)=(t("Personal mix","Persönlicher Mix"),t("Listen through your headset or speakers.","Auf Kopfhörern oder Lautsprechern hören."),&mut c.monitor_output_device_id);
 row(ui,title,hint,320.,|ui|{let off=t("Off","Aus");let label=self.devices.iter().find(|d|d.id==*id).map(|d|d.name.as_str()).unwrap_or(if id.is_empty(){off}else{t("Disconnected","Getrennt")});
 ComboBox::from_id_salt(title).width(ui.available_width()).truncate().selected_text(label).show_ui(ui,|ui|{ui.selectable_value(id,String::new(),off);for d in self.devices.iter().filter(|d|d.kind=="render"){ui.selectable_value(id,d.id.clone(),&d.name);}});});}
 row(ui,t("Mute microphone","Mikrofon stumm"),t("Silence all microphone inputs.","Alle Mikrofoneingänge stummschalten."),40.,|ui|switch(ui,&mut self.p.mute));});
@@ -602,11 +596,7 @@ if mic {
     if let Some(msg) = error { ui.colored_label(ui.visuals().error_fg_color,msg); }
 }
 ui.add_space(6.);
-if a.source==mixer::setup::direct_source(){
-    ui.label(t("Discord direct • recording only","Discord direkt • nur Aufnahme"));
-}else{
-ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.send_to_monitor,"Monitor");ui.checkbox(&mut a.send_to_stream,"Stream");if mic{ui.checkbox(&mut a.noise_suppression,t("Noise suppression","Rauschunterdrückung"));}});
-}
+ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.send_to_monitor,"Monitor");if mic{ui.checkbox(&mut a.noise_suppression,t("Noise suppression","Rauschunterdrückung"));}});
 ui.add_space(7.);});});}
 if let Some(i)=remove{c.audio_tracks.remove(i);}
 ui.horizontal(|ui|{
@@ -654,6 +644,7 @@ row(ui,t("Idle timeout","Wartezeit"),t("Media playback, fullscreen apps and cont
 caption(ui,"Updates");
 group(ui,|ui|{
 row(ui,t("Automatic update checks","Automatische Update-Suche"),t("Check GitHub at startup and every six hours.","Beim Start und alle sechs Stunden auf GitHub prüfen."),40.,|ui|switch(ui,&mut self.p.auto_updates));
+self.updates.session(self.running,self.recording || self.editor.is_some() || self.mixer_setup.installing());
 if self.updates.ui(ui,de){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}
 });
 caption(ui,"Clipify");group(ui,|ui|{

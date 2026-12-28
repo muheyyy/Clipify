@@ -8,6 +8,7 @@ mod gallery;
 mod startup;
 mod themes;
 mod updates;
+mod msi;
 mod watchdog;
 use art::Icon;
 mod drag;
@@ -121,8 +122,6 @@ fn track(name: String, source: TrackSource) -> TrackSpec {
         source,
         volume: 100,
         noise_suppression: false,
-        send_to_stream: false,
-        stream_volume: 100,
         send_to_monitor: false,
         monitor_volume: 100,
     }
@@ -673,12 +672,13 @@ fn main() -> eframe::Result {
                 p.light = false;
             }
             let guard = StartupGuard::local();
+            let retired=mixer::setup::remove_retired(&mut p.cfg);
             let offer_mixer=p.introduce_mixer();
             let safe = guard.safe() || std::env::args_os().any(|a| a == "--safe-mode");
             let monitors = if safe { Vec::new() } else { enumerate_monitors() };
             let previous = (p.cfg.monitor_index, p.cfg.monitor_id.clone());
             p.cfg.refresh_monitor(&monitors);
-            if first_run || offer_mixer || p.key <= 12 || p.cfg.target_fps > 120
+            if retired || first_run || offer_mixer || p.key <= 12 || p.cfg.target_fps > 120
                 || previous != (p.cfg.monitor_index, p.cfg.monitor_id.clone()) {
                 if p.key <= 12 {
                     p.key = 0x600 + 0x6f + p.key.max(1);
@@ -707,13 +707,16 @@ fn main() -> eframe::Result {
                 window.hwnd.get(),
             );
             let _ = key.send((p.key, p.group, p.de));
-            let start = !safe && (p.auto || std::env::args_os().any(|a| a == "--start-recording"));
+            let start = !safe && !std::env::args_os().any(|a|a=="--replay-paused") && (p.auto || std::env::args_os().any(|a| a == "--start-recording"));
             log(&format!("startup previous interruptions={} safe={safe} recording={start}",guard.interrupted));
             let minimized =
                 !safe && !offer_mixer && p.start_minimized && std::env::args_os().any(|arg| arg == "--autostart");
             let mut mixer_setup=mixer::setup::Setup::default();
             mixer_setup.offer=offer_mixer;
             mixer_setup.launched=safe;
+            if !safe && !p.streammix.opted_in && std::env::args_os().any(|a|a=="--restore-mixer"){
+                if let Err(e)=mixer::setup::launch(){log(&e);}
+            }
             let mut a = App {
                 mixer_setup,
                 idle_config: idle::monitor(tx.clone(), p.smart_idle.then_some(p.idle_minutes)),
@@ -1479,6 +1482,7 @@ impl eframe::App for App {
         if self.mixer_setup.system_open && (!self.settings||self.section!=6){self.p.streammix.startup_dots=false;}
         self.mixer_setup.system_open=self.settings&&self.section==6;
         if self.pending_delete.is_none(){self.mixer_setup.dialog(ctx,&mut self.p.streammix,de);}
+        self.updates.session(self.running,self.recording || self.editor.is_some() || self.mixer_setup.installing());
         if !self.mixer_setup.offer && self.pending_delete.is_none() && self.updates.dialog(ctx, de, self.recording || self.editor.is_some()) {
             self.quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1524,12 +1528,6 @@ impl eframe::App for App {
 impl App {
     fn start_capture(&mut self) {
             let mut cfg = self.p.cfg.clone();
-            for t in &mut cfg.audio_tracks {
-                if t.source==mixer::setup::direct_source(){
-                    t.send_to_monitor=false;
-                    t.send_to_stream=false;
-                }
-            }
             cfg.prefer_duplication = self.prefer_duplication;
             cfg.refresh_monitor(&self.monitors);
             for (a, g) in cfg.audio_tracks.iter_mut().zip(self.gains()) {

@@ -5,13 +5,27 @@ use windows::Win32::System::WinRT::*;
 #[serde(default)]
 pub struct Rules {
     pub overrides: BTreeMap<String, usize>,
-    pub outputs: [String; 4],
+    #[serde(deserialize_with = "read_outputs")]
+    pub outputs: [String; 3],
     pub auto: bool,
+}
+fn read_outputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 3], D::Error> {
+    let mut ids = Vec::<String>::deserialize(d)?.into_iter();
+    Ok(std::array::from_fn(|_| ids.next().unwrap_or_default()))
+}
+#[test]
+fn old_routes_keep_three_outputs() {
+    let r: Rules = serde_json::from_str(
+        r#"{"auto":true,"outputs":["g","c","m","old"],"overrides":{"custom.exe":3}}"#,
+    )
+    .unwrap();
+    assert_eq!(r.outputs, ["g", "c", "m"]);
+    assert_eq!(category("custom.exe", &r), None);
 }
 pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
     let exe = exe.to_ascii_lowercase();
     if let Some(&v) = rules.overrides.get(&exe) {
-        return (v < 4).then_some(v);
+        return (v < NAMES.len()).then_some(v);
     }
     if !rules.auto {
         return None;
@@ -22,19 +36,18 @@ pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
 pub struct Plan {
     pub active: bool,
     pub rules: Rules,
-    pub headphones: Option<String>,
-}
-fn bypass(exe: &str, plan: &Plan) -> bool {
-    plan.headphones.is_some() && setup::DISCORD.iter().any(|n| n.eq_ignore_ascii_case(exe))
 }
 #[test]
-fn discord_bypasses_chat_only_in_direct_mode() {
-    let mut p = Plan::default();
-    assert!(!bypass("Discord.exe", &p));
-    p.headphones = Some("headphones".into());
-    assert!(bypass("Discord.exe", &p));
-    assert!(bypass("DiscordCanary.exe", &p));
-    assert!(!bypass("chrome.exe", &p));
+fn discord_uses_real_chat_output() {
+    let mut r = Rules {
+        auto: true,
+        ..Default::default()
+    };
+    for exe in setup::DISCORD {
+        assert_eq!(category(exe, &r), Some(1));
+    }
+    r.overrides.insert("discord.exe".into(), 0);
+    assert_eq!(category("Discord.exe", &r), Some(0));
 }
 #[derive(Default)]
 pub struct Snapshot {
@@ -130,11 +143,10 @@ pub(super) fn test_default(
         "Media" => "opera.exe",
         _ => "probe.exe",
     };
-    let mut rules = Rules {
+    let rules = Rules {
         auto: true,
         ..Default::default()
     };
-    rules.overrides.insert("probe.exe".into(), 3);
     let index = category(exe, &rules).unwrap();
     assert_eq!(NAMES[index], label);
     let app = AudioApp {
@@ -199,23 +211,10 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     };
     s.available = true;
     for app in &s.apps {
-        let direct = bypass(&app.exe, plan);
-        let dest = if direct {
-            s.outputs
-                .iter()
-                .find(|d| {
-                    plan.active
-                        && Some(&d.name) == plan.headphones.as_ref()
-                        && !d.name.to_lowercase().contains("clipify")
-                })
-                .map(|d| d.id.as_str())
-        } else {
-            category(&app.exe, &plan.rules)
-                .map(|k| plan.rules.outputs[k].as_str())
-                .filter(|id| plan.active && s.outputs.iter().any(|d| d.id == *id))
-        };
+        let dest = category(&app.exe, &plan.rules)
+            .map(|k| plan.rules.outputs[k].as_str())
+            .filter(|id| plan.active && s.outputs.iter().any(|d| d.id == *id));
         let msg = match route(&policy, app, dest, j) {
-            Ok(_) if direct && dest.is_some() => "Direct to headphones".into(),
             Ok(msg) => msg,
             Err(e) => format!("Skipped • {e}"),
         };
@@ -289,11 +288,11 @@ fn assignments() {
         assert_eq!(category(exe, &r), Some(id))
     }
     assert_eq!(category("unknown.exe", &r), None);
-    r.overrides.insert("opera.exe".into(), 3);
-    assert_eq!(category("OPERA.EXE", &r), Some(3));
+    r.overrides.insert("opera.exe".into(), 0);
+    assert_eq!(category("OPERA.EXE", &r), Some(0));
     r.auto = false;
     assert_eq!(category("chrome.exe", &r), None);
-    assert_eq!(category("opera.exe", &r), Some(3));
+    assert_eq!(category("opera.exe", &r), Some(0));
 }
 #[test]
 #[ignore]

@@ -52,7 +52,47 @@ unsafe extern "system" fn explorer(
     DefSubclassProc(h, msg, w, l)
 }
 
+#[cfg(not(test))]
 const MIXER_OWNER: PCWSTR = w!("Clipify.StreamMix.Tray");
+#[cfg(test)]
+const MIXER_OWNER: PCWSTR = w!("Clipify.StreamMix.Tray.Test");
+const UPDATE_QUIT:u32=WM_APP+14;
+
+#[test]
+fn mixer_update_shutdown(){
+    use std::{process::Command,time::Duration};
+    if std::env::var_os("CLIPIFY_TEST_UPDATE_TRAY").is_some(){
+        let (tx,rx)=channel();
+        let _tray=mixer_tray(tx,Context::default(),0);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(8)),Ok(Event::Tray(4))));
+        return;
+    }
+    let mut child=Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","shell::mixer_update_shutdown"])
+        .env("CLIPIFY_TEST_UPDATE_TRAY","yes").spawn().unwrap();
+    for _ in 0..100{
+        if unsafe{FindWindowW(w!("STATIC"),MIXER_OWNER)}.is_ok(){break;}
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let stopped=stop_mixer_for_update();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(stopped,Ok(true));
+    assert_eq!(stop_mixer_for_update(),Ok(false));
+}
+
+pub fn stop_mixer_for_update() -> std::result::Result<bool,String> {
+    use windows::Win32::{Foundation::{CloseHandle,WAIT_OBJECT_0},System::Threading::*};
+    unsafe{
+        let Ok(hwnd)=FindWindowW(w!("STATIC"),MIXER_OWNER) else {return Ok(false)};
+        let mut pid=0;
+        GetWindowThreadProcessId(hwnd,Some(&mut pid));
+        let handle=OpenProcess(PROCESS_SYNCHRONIZE,false,pid).map_err(|e|format!("Cannot wait for Mixer: {e}"))?;
+        let sent=PostMessageW(hwnd,UPDATE_QUIT,WPARAM(0),LPARAM(0)).is_ok();
+        let stopped=sent && WaitForSingleObject(handle,15000)==WAIT_OBJECT_0;
+        let _=CloseHandle(handle);
+        if stopped {Ok(true)}else{Err("Mixer did not exit. Update stopped.".into())}
+    }
+}
 const MIXER_ICON:usize=2;
 // winit sets ICON_SMALL for the title bar. Explorer requests ICON_BIG separately.
 pub fn mixer_taskbar_icon(main:isize) {
@@ -225,7 +265,7 @@ fn start_tray(out: Sender<Event>, ctx: Context, jobs: Option<Sender<super::Job>>
             .unwrap_or_default(),
             ..Default::default()
         };
-        let tip=if mixer{"Clipify Mixer · StreamMix"}else{"Clipify"};
+        let tip=if mixer{"Clipify Mixer · Experimental"}else{"Clipify"};
         for (i, v) in tip.encode_utf16().enumerate() {
             icon.szTip[i] = v;
         }
@@ -283,6 +323,7 @@ fn start_tray(out: Sender<Event>, ctx: Context, jobs: Option<Sender<super::Job>>
                 retry = std::time::Instant::now();
             }
             let action = match msg.message {
+                UPDATE_QUIT if mixer => 4,
                 WM_HOTKEY if msg.wParam.0 == id as usize => 3,
                 SHOW if mixer && msg.wParam.0==1 => 5,
                 SHOW => 1,

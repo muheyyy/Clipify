@@ -7,36 +7,37 @@ const N: usize = 480;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub echo_guard: bool,
     pub input: String,
+    pub output: String,
     pub denoise: bool,
     pub gate: bool,
     pub threshold: i32,
     pub compress: bool,
     pub gain: i32,
-    pub sends: [u32; 5],
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             input: String::new(),
+            output: String::new(),
+            echo_guard: true,
             denoise: true,
             gate: true,
             threshold: -52,
             compress: true,
             gain: 0,
-            sends: [75, 0, 0, 0, 75],
         }
     }
 }
 #[derive(Default)]
 pub struct Voice {
+    pub echo_status: AtomicU32,
     pub settings: Mutex<Settings>,
     pub mute: AtomicBool,
-    pub streaming: AtomicBool,
     pub connected: AtomicBool,
     pub signal: AtomicU32,
     pub raw: AtomicU32,
-    pub stream_peak: AtomicU32,
     pub test: AtomicU32,
     pub error: Mutex<String>,
     pub samples: Mutex<VecDeque<f32>>,

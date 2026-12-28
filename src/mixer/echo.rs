@@ -1,0 +1,177 @@
+//! Keep Discord's headset loopback out of full-screen shares. Only touch
+//! Discord on the monitored render endpoint while it is also on Clipify Chat.
+use std::collections::{HashMap, HashSet};
+use windows::{
+    core::{Interface, Result, HSTRING, PCWSTR},
+    Win32::{Media::Audio::*, System::Com::*},
+};
+
+fn discord(pid: u32) -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
+        CloseHandle(h);
+        if ok == 0 {
+            return false;
+        }
+    }
+    let path = String::from_utf16_lossy(&buf[..n as usize]);
+    let exe = path.rsplit('\\').next().unwrap_or_default();
+    super::setup::DISCORD
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(exe))
+}
+struct OwnedMute(ISimpleAudioVolume);
+impl Drop for OwnedMute {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(e) = self.0.SetMute(false, std::ptr::null()) {
+                log::warn!("Discord session restore: {e}");
+            }
+        }
+    }
+}
+
+fn sessions(m: &IAudioSessionManager2) -> Result<Vec<(u32, IAudioSessionControl2)>> {
+    unsafe {
+        let list = m.GetSessionEnumerator()?;
+        let mut active = Vec::new();
+        for i in 0..list.GetCount()? {
+            let Ok(a) = list
+                .GetSession(i)
+                .and_then(|s| s.cast::<IAudioSessionControl2>())
+            else {
+                continue;
+            };
+            if a.GetState().ok() != Some(AudioSessionStateActive) {
+                continue;
+            }
+            if let Ok(pid) = a.GetProcessId() {
+                if pid != 0 {
+                    active.push((pid, a));
+                }
+            }
+        }
+        Ok(active)
+    }
+}
+fn manager(e: &IMMDeviceEnumerator, id: &str) -> Result<IAudioSessionManager2> {
+    let name = HSTRING::from(id);
+    unsafe {
+        e.GetDevice(PCWSTR(name.as_ptr()))?
+            .Activate(CLSCTX_ALL, None)
+    }
+}
+struct Pair {
+    chat: IAudioSessionManager2,
+    phones: IAudioSessionManager2,
+}
+impl Pair {
+    fn open(output: &str) -> Result<Self> {
+        let devices = super::list_audio_devices();
+        let chat = super::setup::slots(&devices)[1].clone();
+        let mut matches = devices
+            .iter()
+            .filter(|d| d.kind == "render" && d.name == output);
+        let d = matches
+            .next()
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        if matches.next().is_some()
+            || chat.is_empty()
+            || d.id == chat
+            || super::policy::mixer_slot(d).is_some()
+        {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        let e: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+        Ok(Self {
+            chat: manager(&e, &chat)?,
+            phones: manager(&e, &d.id)?,
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct Guard {
+    pair: Option<Pair>,
+    owned: HashMap<String, OwnedMute>,
+}
+impl Guard {
+    pub fn update(&mut self, output: &str, enabled: bool) -> Result<bool> {
+        if !enabled {
+            *self = Self::default();
+            return Ok(false);
+        }
+        let res = self.sync(output);
+        if res.is_err() {
+            *self = Self::default();
+        }
+        res
+    }
+    fn sync(&mut self, output: &str) -> Result<bool> {
+        if self.pair.is_none() {
+            self.pair = Some(Pair::open(output)?);
+        }
+        let pair = self.pair.as_ref().unwrap();
+        let chat: HashSet<u32> = sessions(&pair.chat)?
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect();
+        let mut current = HashSet::new();
+        let mut protected = false;
+        for (pid, session) in sessions(&pair.phones)? {
+            if !chat.contains(&pid) || !discord(pid) {
+                continue;
+            }
+            unsafe {
+                let ptr = session.GetSessionInstanceIdentifier()?;
+                let id = ptr.to_string();
+                CoTaskMemFree(Some(ptr.0.cast()));
+                let id = id?;
+                let vol = session.cast::<ISimpleAudioVolume>()?;
+                if !vol.GetMute()?.as_bool() {
+                    vol.SetMute(true, std::ptr::null())?;
+                    self.owned
+                        .entry(id.clone())
+                        .or_insert_with(|| OwnedMute(vol.clone()));
+                }
+                protected |= vol.GetMute()?.as_bool();
+                current.insert(id);
+            }
+        }
+        self.owned.retain(|id, _| current.contains(id));
+        Ok(protected)
+    }
+}
+#[test]
+fn echo_guard_defaults_on() {
+    let old: super::voice::Settings = serde_json::from_str(r#"{"gain":2}"#).unwrap();
+    assert!(old.echo_guard);
+    assert!(!discord(std::process::id()));
+    let off: super::voice::Settings = serde_json::from_str(r#"{"echo_guard":false}"#).unwrap();
+    assert!(!off.echo_guard);
+}
+#[test]
+#[ignore = "Live Discord + Clipify Chat required"]
+fn live_echo_guard() {
+    use windows::Win32::System::WinRT::*;
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED).unwrap();
+    }
+    let name = std::env::var("MIXER_TEST_DEVICE").unwrap();
+    let mut g = Guard::default();
+    assert!(g.update(&name, true).unwrap());
+    println!("sessions newly muted: {}", g.owned.len());
+    assert!(g.update(&name, true).unwrap());
+    assert!(!g.update(&name, false).unwrap());
+    assert!(g.owned.is_empty());
+    unsafe {
+        RoUninitialize();
+    }
+}

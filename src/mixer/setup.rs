@@ -1,56 +1,51 @@
 use super::*;
-pub const LABELS: [&str; 6] = ["Gaming", "Chat", "Media", "Aux", "Microphone", "Stream"];
-pub type Slots = [String; 6];
+pub const LABELS: [&str; 4] = ["Gaming", "Chat", "Media", "Microphone"];
+pub type Slots = [String; 4];
 pub const DISCORD: [&str; 3] = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
-pub fn direct_source() -> TrackSource {
-    TrackSource::Apps {
-        apps: DISCORD.iter().map(|n| n.to_string()).collect(),
-    }
+// Only the exact source written by 3.5.2 is eligible for migration.
+fn legacy_discord(t: &TrackSpec) -> bool {
+    matches!(&t.source,TrackSource::Apps{apps} if apps.as_slice()==DISCORD)
 }
-pub fn direct_chat(tracks: &[TrackSpec]) -> bool {
-    let source = direct_source();
-    tracks.iter().any(|t| t.source == source)
-}
-pub fn switch_chat(tracks: &mut [TrackSpec], id: &str, direct: bool) -> bool {
+fn restore_chat(tracks: &mut Vec<TrackSpec>, id: &str) {
     if id.is_empty() {
-        return false;
+        return;
     }
-    let virtual_chat = TrackSource::Device {
-        device_id: id.to_owned(),
-    };
-    let apps = direct_source();
-    let (from, to) = if direct {
-        (virtual_chat, apps)
-    } else {
-        (apps, virtual_chat)
-    };
-    if tracks.iter().any(|t| t.source == to) {
-        return false;
+    let target = source(1, id);
+    if tracks.iter().any(|t| t.source == target) {
+        tracks.retain(|t| !legacy_discord(t));
+    } else if let Some(t) = tracks.iter_mut().find(|t| legacy_discord(t)) {
+        t.source = target;
+        t.send_to_monitor = false;
+        tracks.retain(|t| !legacy_discord(t));
     }
-    let Some(t) = tracks.iter_mut().find(|t| t.source == from) else {
-        return false;
-    };
-    t.source = to;
-    true
 }
 #[test]
-fn discord_roundtrip() {
-    let mut tracks = vec![
-        track(
-            "Chat".into(),
-            TrackSource::Device {
-                device_id: "chat".into(),
-            },
-        ),
-        track("Mic".into(), TrackSource::Mic),
-    ];
-    let old = serde_json::to_vec(&tracks).unwrap();
-    assert!(!switch_chat(&mut tracks, "", true));
-    assert!(switch_chat(&mut tracks, "chat", true));
-    assert!(direct_chat(&tracks));
-    assert!(!switch_chat(&mut tracks, "chat", true));
-    assert!(switch_chat(&mut tracks, "chat", false));
-    assert_eq!(old, serde_json::to_vec(&tracks).unwrap());
+fn discord_restores_once_without_duplicate_audio() {
+    let old = track(
+        "Chat".into(),
+        TrackSource::Apps {
+            apps: DISCORD.map(String::from).to_vec(),
+        },
+    );
+    let custom = track(
+        "Custom".into(),
+        TrackSource::Apps {
+            apps: vec!["example.exe".into()],
+        },
+    );
+    let mut v = vec![old.clone(), custom.clone()];
+    v[0].volume = 67;
+    v[0].send_to_monitor = true;
+    restore_chat(&mut v, "");
+    assert!(legacy_discord(&v[0]));
+    restore_chat(&mut v, "chat");
+    assert_eq!(v[0].source, source(1, "chat"));
+    assert_eq!(v[0].volume, 67);
+    assert!(!v[0].send_to_monitor);
+    v.push(old);
+    restore_chat(&mut v, "chat");
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[1].source, custom.source);
 }
 pub fn slots(devices: &[AudioDevice]) -> Slots {
     let mut ids = Slots::default();
@@ -70,11 +65,25 @@ pub fn missing(ids: &Slots, count: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+// Only remove our retired SAR endpoint IDs, never a similarly named user device.
+pub fn remove_retired(cfg: &mut RecorderConfig) -> bool {
+    let count = cfg.audio_tracks.len();
+    cfg.audio_tracks.retain(|t| match &t.source {
+        TrackSource::Device { device_id } => !policy::retired("render", device_id),
+        TrackSource::Input { device_id } => !policy::retired("capture", device_id),
+        _ => true,
+    });
+    let retired_monitor = policy::retired("render", &cfg.monitor_output_device_id);
+    if retired_monitor {
+        cfg.monitor_output_device_id.clear();
+    }
+    retired_monitor || cfg.audio_tracks.len() != count
+}
 fn role(track: &TrackSpec, ids: &Slots) -> Option<usize> {
     match &track.source {
         TrackSource::Device { device_id } | TrackSource::Input { device_id } => {
             if let Some(i) = ids.iter().position(|id| !id.is_empty() && id == device_id) {
-                return (i < 5).then_some(i);
+                return Some(i);
             }
         }
         TrackSource::Apps { .. } => return None,
@@ -86,7 +95,6 @@ fn role(track: &TrackSpec, ids: &Slots) -> Option<usize> {
         &["gaming", "game", "spiel"][..],
         &["chat", "discord"],
         &["media", "music", "musik"],
-        &["aux"],
         &["mic", "microphone", "mikrofon"],
     ]
     .iter()
@@ -97,18 +105,19 @@ fn role(track: &TrackSpec, ids: &Slots) -> Option<usize> {
         }
     }
     match track.source {
-        TrackSource::Mic | TrackSource::Input { .. } => Some(4),
+        TrackSource::Mic | TrackSource::Input { .. } => Some(3),
         TrackSource::System => Some(0),
         _ => None,
     }
 }
 fn assign(tracks: &mut Vec<TrackSpec>, ids: &Slots) -> Result<(), String> {
-    let absent = missing(ids, 5);
+    let absent = missing(ids, 4);
     if !absent.is_empty() {
         return Err(format!("Waiting for {absent}"));
     }
     let mut next = tracks.clone();
-    let mut filled = [false; 5];
+    restore_chat(&mut next, &ids[1]);
+    let mut filled = [false; 4];
     for a in &mut next {
         if let Some(i) = role(a, ids) {
             if filled[i] {
@@ -126,19 +135,19 @@ fn assign(tracks: &mut Vec<TrackSpec>, ids: &Slots) -> Result<(), String> {
             a.source = source(i, &ids[i]);
         }
     }
-    for i in 0..5 {
+    for i in 0..4 {
         if !filled[i] {
             next.push(track(LABELS[i].into(), source(i, &ids[i])));
         }
     }
     if next.len() > 6 {
-        return Err("Six-track limit. Remove extra tracks to make room for StreamMix. Current tracks are unchanged.".into());
+        return Err("Six-track limit. Remove extra tracks to make room for Clipify Mixer. Current tracks are unchanged.".into());
     }
     *tracks = next;
     Ok(())
 }
 fn source(i: usize, id: &str) -> TrackSource {
-    if i == 4 {
+    if i == 3 {
         TrackSource::Input {
             device_id: id.into(),
         }
@@ -169,9 +178,11 @@ impl Pref {
 #[derive(Default)]
 pub struct Setup {
     pub offer: bool,
+    driver_check: Option<(Instant, bool)>,
     installing: Option<Receiver<Result<installer::Outcome, String>>>,
     pub status: String,
     next: Option<Instant>,
+    refresh_until: Option<Instant>,
     scan: Option<Receiver<Vec<AudioDevice>>>,
     pub system_open: bool,
     pub launched: bool,
@@ -179,10 +190,13 @@ pub struct Setup {
 }
 pub fn signal_installed() {
     if let Err(e) = fs::write(home().join("streammix-installed.pending"), b"1") {
-        log(&format!("StreamMix setup marker: {e}"))
+        log(&format!("Clipify Mixer setup marker: {e}"))
     }
 }
-fn launch() -> Result<(), String> {
+pub fn signal_refresh() {
+    let _ = fs::write(home().join("mixer-refresh.pending"), b"1");
+}
+pub(crate) fn launch() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::process::Command::new(exe)
         .args(["--mixer", "--setup"])
@@ -191,15 +205,20 @@ fn launch() -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 impl Setup {
+    pub fn installing(&self) -> bool {
+        self.installing.is_some()
+    }
+    pub fn refresh_devices(&mut self) {
+        self.next = None;
+        self.refresh_until = Some(Instant::now() + Duration::from_secs(30));
+    }
     fn connect(&mut self, p: &mut Preferences) {
         p.opted_in = true;
         self.launched = true;
-        self.next = None;
+        self.refresh_devices();
         self.status = match launch() {
-            Ok(()) if p.assigned => {
-                "Track setup already applied. Your current choices are preserved.".into()
-            }
-            Ok(()) => "Starting StreamMix…".into(),
+            Ok(()) if p.assigned => "Mixer opened.".into(),
+            Ok(()) => "Starting Clipify Mixer…".into(),
             Err(e) => e,
         };
     }
@@ -207,50 +226,62 @@ impl Setup {
         if self.installing.is_some() {
             return;
         }
-        self.status = "Opening the verified StreamMix driver installer…".into();
+        self.status = "Starting audio setup…".into();
         let (tx, rx) = channel();
         self.installing = Some(rx);
         thread::spawn(move || {
             let _ = tx.send(installer::install());
         });
     }
+    fn primary(&mut self, ui: &mut Ui, p: &mut Preferences, de: bool) -> bool {
+        if self.installing.is_some() {
+            ui.spinner();
+            ui.label(if de {
+                "Installation läuft…"
+            } else {
+                "Installing…"
+            });
+            return false;
+        }
+        if self
+            .driver_check
+            .is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.driver_check = Some((Instant::now(), host::installed()));
+        }
+        let installed = self.driver_check.unwrap().1;
+        let label = match (installed, p.assigned, de) {
+            (false, _, false) => "Install Mixer",
+            (false, _, true) => "Mixer installieren",
+            (true, false, false) => "Set up Mixer",
+            (true, false, true) => "Mixer einrichten",
+            (_, _, false) => "Open Mixer",
+            (_, _, true) => "Mixer öffnen",
+        };
+        if !action(ui, label) {
+            return false;
+        }
+        if host::installed() {
+            self.connect(p)
+        } else {
+            self.install()
+        }
+        true
+    }
     pub fn settings(&mut self, ui: &mut Ui, p: &mut Preferences, de: bool) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.installing.is_none(),
-                    Button::new(if de {
-                        "StreamMix installieren"
-                    } else {
-                        "Install StreamMix"
-                    }),
-                )
-                .clicked()
-            {
-                self.install()
-            }
-            if ui
-                .button(if !p.assigned {
-                    if de {
-                        "Mixer einrichten"
-                    } else {
-                        "Set up mixer"
-                    }
-                } else if de {
-                    "Mixer öffnen"
-                } else {
-                    "Open mixer"
-                })
-                .clicked()
-            {
-                self.connect(p);
-            }
-            if p.opted_in {
+            self.primary(ui, p, de);
+            if p.opted_in && self.installing.is_none() {
                 if ui
                     .button(if de {
-                        "Automatik deaktivieren"
+                        "Autostart deaktivieren"
                     } else {
-                        "Stop automatic setup & launch"
+                        "Stop auto-launch"
+                    })
+                    .on_hover_text(if de {
+                        "Beendet auch die automatische Spurzuweisung."
+                    } else {
+                        "Also stops pending track setup."
                     })
                     .clicked()
                 {
@@ -261,7 +292,7 @@ impl Setup {
             }
         });
         if !self.status.is_empty() {
-            ui.label(&self.status);
+            note(ui, &self.status);
         }
     }
     pub fn dialog(&mut self, ctx: &Context, p: &mut Preferences, de: bool) {
@@ -269,16 +300,12 @@ impl Setup {
             return;
         }
         Modal::new(Id::new("streammix-offer")).show(ctx,|ui|{
-            ui.set_width(410.);
-            ui.heading(if de{"Experimentellen Mixer installieren?"}else{"Install the experimental mixer?"});
-            ui.label(if de{"StreamMix verwendet den optionalen Synchronous Audio Router. Die Einrichtung öffnet den Mixer und ordnet fünf Aufnahmespuren zu. Später unter Audiospuren verfügbar."}else{"StreamMix uses the optional Synchronous Audio Router driver. Setup opens the mixer and assigns five recording tracks when ready. You can install it later under Audio Tracks."});
-            ui.label(if de{"Die Audioausgabe kann kurz unterbrochen werden. Die Aufnahme startet nach der Zuweisung neu."}else{"Audio may pause briefly. Applying the tracks restarts replay capture and clears the unsaved replay."});
+            ui.set_width(425.);
+            ui.heading(if de{"Clipify Mixer · Experimentell"}else{"Clipify Mixer · Experimental"});
+            ui.label(if de{"Spiel, Chat, Medien und Mikrofon automatisch auf vier Spuren aufnehmen."}else{"Record games, chat, media and your mic on separate tracks."});
+            note(ui,if de{"Der optionale SAR-Treiber benötigt Administratorrechte. Die Einrichtung startet die Aufnahme neu und leert den Replay-Puffer."}else{"The optional SAR audio driver needs admin approval. Setup restarts capture and clears your unsaved replay."});
             ui.horizontal(|ui|{
-                if ui.button(if de{"Ja"}else{"Yes"}).clicked(){
-                    self.offer=false;
-                    if host::installed(){self.connect(p)}else{self.install()}
-                }
-                if ui.button(if de{"Nein"}else{"No"}).clicked(){self.offer=false;}
+                if self.primary(ui,p,de)||ui.button(if de{"Später"}else{"Maybe later"}).clicked(){self.offer=false;}
             });
         });
     }
@@ -290,13 +317,14 @@ impl Setup {
         notice: &mut String,
     ) {
         if let Some(res) = self.installing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.driver_check = None;
             self.installing = None;
             match res {
                 Ok(installer::Outcome::Ready) => self.connect(&mut p.streammix),
                 Ok(installer::Outcome::Restart) => {
                     p.streammix.opted_in = true;
                     self.launched = true;
-                    self.status = "Restart Windows to finish StreamMix installation.".into();
+                    self.status = "Restart Windows to finish Clipify Mixer installation.".into();
                 }
                 Ok(installer::Outcome::Cancelled) => self.status = "Installation cancelled.".into(),
                 Err(e) => self.status = e,
@@ -309,45 +337,64 @@ impl Setup {
         if self.marker_check.is_none_or(|t| Instant::now() >= t) {
             self.marker_check = Some(Instant::now() + Duration::from_secs(2));
             let marker = home().join("streammix-installed.pending");
+            let refresh = home().join("mixer-refresh.pending");
+            if refresh.exists() && fs::remove_file(refresh).is_ok() {
+                self.refresh_devices();
+            }
             if marker.exists() && fs::remove_file(marker).is_ok() {
                 p.streammix.opted_in = true;
                 self.launched = false;
             }
         }
-        if !p.streammix.opted_in {
-            return;
-        }
-        if !self.launched {
+        if p.streammix.opted_in && !self.launched {
             self.launched = true;
             if host::installed() && !shell_running() {
                 self.connect(&mut p.streammix);
             }
         }
-        if p.streammix.assigned {
-            return;
-        }
+        let migrate = p.streammix.assigned && p.cfg.audio_tracks.iter().any(legacy_discord);
+        let setup = p.streammix.opted_in && !p.streammix.assigned;
         if let Some(found) = self.scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.scan = None;
             self.next = Some(Instant::now() + Duration::from_secs(2));
             let ids = slots(&found);
-            let absent = missing(&ids, 5);
-            if !absent.is_empty() {
-                self.status=format!("Waiting for {absent}. Start outputs in Mixer → Devices. Current tracks are unchanged.");
+            let absent = missing(&ids, 4);
+            *devices = found;
+            if absent.is_empty() {
+                self.refresh_until = None;
+            }
+            if migrate {
+                if ids[1].is_empty() {
+                    self.status = "Waiting for Clipify Chat. Current tracks are unchanged.".into();
+                } else if recording {
+                    self.status = "Finish the current recording to switch to Clipify Chat.".into();
+                } else {
+                    restore_chat(&mut p.cfg.audio_tracks, &ids[1]);
+                    self.status = "Chat restored. Set Discord output to ⭐ Clipify (Chat).".into();
+                    *notice = self.status.clone();
+                    return;
+                }
+            } else if !setup {
+                // Refresh the picker without resetting previously assigned tracks.
+            } else if !absent.is_empty() {
+                self.status = format!("Waiting for {absent}. Check Mixer → Devices.");
             } else if recording {
                 self.status = "Tracks ready. Finish the current recording to apply them.".into();
             } else {
                 match assign(&mut p.cfg.audio_tracks, &ids) {
                     Ok(()) => {
-                        *devices = found;
                         p.streammix.assigned = true;
-                        self.status = "StreamMix connected. You can now edit each track.".into();
+                        self.status =
+                            "Clipify Mixer connected. You can now edit each track.".into();
                         *notice = self.status.clone();
                     }
                     Err(e) => self.status = e,
                 }
             }
         }
-        if !p.streammix.assigned
+        if ((setup && !p.streammix.assigned)
+            || migrate
+            || self.refresh_until.is_some_and(|t| Instant::now() < t))
             && self.scan.is_none()
             && self.next.is_none_or(|t| Instant::now() >= t)
         {
@@ -394,7 +441,7 @@ mod tests {
         assert!(fresh.streammix.startup_dots && !fresh.start_minimized);
     }
     #[test]
-    fn missing_is_atomic_and_stream_is_optional() {
+    fn missing_is_atomic() {
         let mut tracks = vec![
             track("System".into(), TrackSource::System),
             track("Mic".into(), TrackSource::Mic),
@@ -403,16 +450,14 @@ mod tests {
         let before = serde_json::to_vec(&tracks).unwrap();
         let mut slots = ids();
         slots[3].clear();
-        slots[4].clear();
-        assert_eq!(missing(&slots, 5), "Aux, Microphone");
+        assert_eq!(missing(&slots, 4), "Microphone");
         assert!(assign(&mut tracks, &slots).is_err());
         assert_eq!(before, serde_json::to_vec(&tracks).unwrap());
         slots = ids();
-        slots[5].clear();
         assign(&mut tracks, &slots).unwrap();
-        assert_eq!(tracks.len(), 5);
+        assert_eq!(tracks.len(), 4);
         assert_eq!(tracks[0].volume, 43);
-        for i in 0..5 {
+        for i in 0..4 {
             assert!(tracks.iter().any(|a| a.source == source(i, &slots[i])));
         }
     }
@@ -425,9 +470,10 @@ mod tests {
             },
         )];
         assign(&mut t, &ids()).unwrap();
-        assert_eq!(t.len(), 6);
+        assert_eq!(t.len(), 5);
         assert_eq!(t[0].name, "Custom");
         t[1] = t[0].clone();
+        t[2] = t[0].clone();
         let before = serde_json::to_vec(&t).unwrap();
         assert!(assign(&mut t, &ids()).is_err());
         assert_eq!(before, serde_json::to_vec(&t).unwrap());
@@ -441,7 +487,7 @@ fn live_setup_dry_run() {
         serde_json::from_slice(&fs::read(home().join("settings.json")).unwrap()).unwrap();
     let devices = ui_devices();
     let ids = slots(&devices);
-    assert_eq!(missing(&ids, 6), "");
+    assert_eq!(missing(&ids, 4), "");
     let before = p.cfg.clone();
     p.streammix.opted_in = true;
     p.streammix.assigned = false;
@@ -460,7 +506,7 @@ fn live_setup_dry_run() {
         thread::sleep(Duration::from_millis(100));
     }
     assert!(p.streammix.assigned, "{}", app.status);
-    for i in 0..5 {
+    for i in 0..4 {
         assert!(p
             .cfg
             .audio_tracks
@@ -475,6 +521,16 @@ fn live_setup_dry_run() {
         serde_json::to_vec(&before).unwrap()
     );
     p.cfg.audio_tracks[0].source = TrackSource::System;
+    app.refresh_devices();
+    list.clear();
+    for _ in 0..50 {
+        app.poll(&mut p, &mut list, false, &mut message);
+        if !list.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(slots(&list), ids);
     app.poll(&mut p, &mut list, false, &mut message);
     assert_eq!(p.cfg.audio_tracks[0].source, TrackSource::System);
     assert!(app.scan.is_none());

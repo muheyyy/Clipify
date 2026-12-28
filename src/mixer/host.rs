@@ -123,12 +123,12 @@ fn request<I, O>(
 #[derive(Default)]
 pub struct Controls {
     pub voice: Arc<super::voice::Voice>,
-    pub gain: [AtomicU32; 4],
-    pub peak: [AtomicU32; 4],
+    pub gain: [AtomicU32; 3],
+    pub peak: [AtomicU32; 3],
     pub stop: AtomicBool,
 }
 type Notice = (u32, OwnedHandle);
-type Events = Arc<parking_lot::Mutex<[Option<Notice>; 6]>>;
+type Events = Arc<parking_lot::Mutex<[Option<Notice>; 4]>>;
 fn notify(file: Arc<File>, ctl: Arc<Controls>, events: Events) {
     while !ctl.stop.load(Acquire) {
         let mut items = [[0u64; 2]; 16];
@@ -142,7 +142,7 @@ fn notify(file: Arc<File>, ctl: Arc<Controls>, events: Events) {
             }
             let event = unsafe { OwnedHandle::from_raw_handle(handle as _) };
             let idx = (data >> 32) as usize;
-            if idx < 6 {
+            if idx < 4 {
                 events.lock()[idx] = Some((data as u32, event));
             }
         }
@@ -173,22 +173,10 @@ impl Mixer {
         self.cursor = 0;
         let v = &self.ctl.voice;
         let mut mic = [0f32; PERIOD];
-        let mut stream = [0f32; PERIOD * 2];
-        let sends = v.settings.lock().sends;
-        let streaming = self.enabled.load(Acquire) && v.streaming.load(Relaxed);
         if self.enabled.load(Acquire) {
             self.preview.pull(v, &mut mic, &mut self.block);
         }
-        if streaming {
-            for (p, &x) in stream.chunks_exact_mut(2).zip(&mic) {
-                p.fill(x * sends[4].min(100) as f32 / 100.);
-            }
-        }
-        for i in 0..6 {
-            if i == 5 {
-                v.stream_peak
-                    .fetch_max(super::voice::level(&stream), Relaxed);
-            }
+        for i in 0..4 {
             // The Arc<File> keeps the driver's shared section alive throughout the callback.
             let reg = |k: usize| unsafe {
                 &*((self.base + AREA as usize + i * 28 + k * 4) as *const AtomicU32)
@@ -210,14 +198,8 @@ impl Mixer {
             for frame in 0..PERIOD {
                 for side in 0..2 {
                     let p = self.base + off + (pos + 2 * (frame * ch + side.min(ch - 1))) % len;
-                    if i >= 4 {
-                        let x = if i == 4 {
-                            mic[frame]
-                        } else if ch == 1 {
-                            (stream[frame * 2] + stream[frame * 2 + 1]) * 0.5
-                        } else {
-                            stream[frame * 2 + side]
-                        };
+                    if i == 3 {
+                        let x = mic[frame];
                         unsafe {
                             std::ptr::write_volatile(
                                 p as *mut i16,
@@ -248,15 +230,10 @@ impl Mixer {
                     }
                 }
             }
-            if i >= 4 {
+            if i == 3 {
                 continue;
             }
             self.ctl.peak[i].fetch_max((peak * 10000.) as u32, Relaxed);
-            if streaming {
-                for (out, &x) in stream.iter_mut().zip(&samples) {
-                    *out += x * sends[i].min(100) as f32 / 100.;
-                }
-            }
             let gain = self.ctl.gain[i].load(Relaxed) as f32 / 100.;
             for (out, v) in self.block.iter_mut().zip(samples) {
                 *out += v * gain
@@ -327,16 +304,13 @@ pub fn run(
     {
         return Err("Unexpected SAR shared memory layout".into());
     }
-    for (i, label) in super::NAMES
-        .iter()
-        .chain(["Microphone", "Stream"].iter())
-        .enumerate()
-    {
+    for (i, label) in super::NAMES.iter().chain(["Microphone"].iter()).enumerate() {
         let ep = Endpoint {
-            kind: if i < 4 { 2 } else { 1 },
+            kind: if i < 3 { 2 } else { 1 },
             index: i as u32,
             channels: 2,
-            id: wide(&format!("ClipifyMixer{i}")),
+            // Preserve the microphone's original Windows identity while compacting SAR indices.
+            id: wide(&format!("ClipifyMixer{}", super::policy::ENDPOINT_IDS[i])),
             name: wide(&format!("⭐ Clipify {label}")),
         };
         request(&file, 0x0022c00b, &ep, &mut (), &ctl.stop).map_err(err)?;
@@ -406,8 +380,25 @@ pub fn run(
     let mut last = None;
     let mut input = None;
     let mut retry = std::time::Instant::now();
+    let mut guard = super::echo::Guard::default();
+    let mut check = std::time::Instant::now();
     while !ctl.stop.load(Acquire) {
         let v = &ctl.voice;
+        if std::time::Instant::now() >= check {
+            let enabled = v.settings.lock().echo_guard;
+            let state = match guard.update(&output, enabled) {
+                Ok(active) => u32::from(active),
+                Err(e) => {
+                    if v.echo_status.load(Relaxed) != 2 {
+                        log::warn!("Discord Echo Guard: {e}");
+                    }
+                    2
+                }
+            };
+            v.echo_status.store(state, Relaxed);
+            check = std::time::Instant::now()
+                + std::time::Duration::from_millis(if state == 2 { 2500 } else { 500 });
+        }
         let name = v.settings.lock().input.clone();
         if last.as_ref() != Some(&name)
             || (!name.is_empty()
@@ -426,9 +417,10 @@ pub fn run(
         }
         std::thread::sleep(std::time::Duration::from_millis(100))
     }
+    drop(guard);
+    ctl.voice.echo_status.store(0, Relaxed);
     drop(input);
     ctl.voice.connected.store(false, Relaxed);
-    ctl.voice.streaming.store(false, Relaxed);
     ctl.voice.test.store(0, Relaxed);
     drop(stream);
     let _ = worker.join();
@@ -465,7 +457,7 @@ fn live_outputs() {
 }
 #[test]
 #[ignore]
-fn live_four() {
+fn live_three() {
     unsafe {
         windows::Win32::System::WinRT::RoInitialize(
             windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
@@ -523,10 +515,10 @@ fn live_four() {
             peak.store(0, Relaxed);
         }
         stream.play().unwrap();
-        let mut peaks = [0; 4];
+        let mut peaks = [0; 3];
         for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            for k in 0..4 {
+            for k in 0..3 {
                 peaks[k] = peaks[k].max(ctl.peak[k].swap(0, Relaxed))
             }
         }
@@ -539,18 +531,17 @@ fn live_four() {
     }
     ctl.stop.store(true, Release);
     worker.join().unwrap().unwrap();
-    assert_eq!(passed, 4)
+    assert_eq!(passed, 3)
 }
 #[test]
-fn separate_inputs() {
+fn microphone_isolated_from_playback() {
     let mut memory = vec![0u32; (AREA as usize + 65536) / 4];
     let base = memory.as_mut_ptr() as usize;
     let ctl = Arc::new(Controls::default());
     let v = &ctl.voice;
     v.connected.store(true, Relaxed);
     v.samples.lock().extend(vec![0.25; 1920]);
-    v.settings.lock().sends = [100, 0, 0, 0, 100];
-    for i in [0, 4, 5] {
+    for i in [0, 3] {
         let reg = AREA as usize / 4 + i * 7;
         memory[reg..reg + 7].copy_from_slice(&[1, 0, 0, i as u32 * 65536, 4096, 0, 2]);
     }
@@ -565,21 +556,20 @@ fn separate_inputs() {
         block: [0.; PERIOD * 2],
         cursor: 0,
     };
-    for (k, on) in [false, true, true].into_iter().enumerate() {
-        v.streaming.store(on, Relaxed);
+    for k in 0..3 {
         v.mute.store(k == 2, Relaxed);
         m.refill();
         let sample = |i: usize| memory[i * 65536 / 4 + k * PERIOD] as i16;
-        assert_eq!(sample(4), if k == 2 { 0 } else { 8191 });
-        assert_eq!(sample(5), [0, 24575, 16383][k]);
+        assert_eq!(sample(3), if k == 2 { 0 } else { 8191 });
         assert!(m.block.iter().all(|x| *x == 0.));
     }
 }
 #[test]
 #[ignore]
-fn capture_pair() {
+fn capture_mic() {
     let mut streams = Vec::new();
-    for name in ["Clipify Microphone", "Clipify Stream"] {
+    {
+        let name = "Clipify Microphone";
         let dev = cpal::default_host()
             .input_devices()
             .unwrap()
@@ -611,9 +601,6 @@ fn capture_pair() {
             stats[1].load(Relaxed)
         );
         assert!(stats[0].load(Relaxed) > 48000);
-        if name == "Clipify Stream" {
-            assert_eq!(stats[1].load(Relaxed), 0);
-        }
     }
 }
 
@@ -632,7 +619,7 @@ fn media_window_cycle() {
     let output = std::env::var("MIXER_TEST_DEVICE").unwrap();
     let devices = super::list_audio_devices();
     let ids = super::setup::slots(&devices);
-    assert_eq!(super::setup::missing(&ids, 6), "");
+    assert_eq!(super::setup::missing(&ids, 4), "");
     let media = devices.iter().find(|d| d.id == ids[2]).unwrap();
     let get = |name: &str| {
         cpal::default_host()
@@ -749,8 +736,17 @@ fn media_window_cycle() {
 #[test]
 #[ignore]
 fn live_media_meter() {
+    check_channel_meter(2);
+}
+#[test]
+#[ignore = "Plays a short quiet test tone on the live Chat device"]
+fn live_chat_meter() {
+    check_channel_meter(1);
+}
+#[cfg(test)]
+fn check_channel_meter(channel: usize) {
     let devices = super::list_audio_devices();
-    let media = &super::setup::slots(&devices)[2];
+    let media = &super::setup::slots(&devices)[channel];
     let name = &devices.iter().find(|d| &d.id == media).unwrap().name;
     let device = cpal::default_host()
         .output_devices()
@@ -814,14 +810,14 @@ fn live_media_meter() {
     drop(tap);
     // Replay one observed 5ms block through the same SAR reader and egui fader as the running build.
     let mut memory = vec![0u32; (AREA as usize + 65536) / 4];
-    let reg = AREA as usize / 4 + 2 * 7;
+    let reg = AREA as usize / 4 + channel * 7;
     memory[reg..reg + 7].copy_from_slice(&[1, 0, 0, 0, 4096, 0, 2]);
     for (dst, pair) in memory.iter_mut().zip(data.chunks_exact(2)) {
         *dst = ((pair[0] * 32767.) as i16 as u16 as u32)
             | (((pair[1] * 32767.) as i16 as u16 as u32) << 16);
     }
     let ctl = Arc::new(Controls::default());
-    ctl.gain[2].store(75, Relaxed);
+    ctl.gain[channel].store(75, Relaxed);
     let mut m = Mixer {
         preview: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
@@ -834,5 +830,18 @@ fn live_media_meter() {
     };
     m.refill();
     assert!(m.block.iter().any(|x| x.abs() > 0.005));
-    super::console::verify_media_meter(ctl.peak[2].swap(0, Relaxed));
+    let peak = ctl.peak[channel].swap(0, Relaxed);
+    if channel == 2 {
+        super::console::verify_media_meter(peak);
+    } else {
+        assert!(peak > 0);
+        assert!(ctl
+            .peak
+            .iter()
+            .enumerate()
+            .all(|(i, p)| i == channel || p.load(Relaxed) == 0));
+        for (frame, x) in m.block.iter().zip(data.iter()) {
+            assert!((*frame - *x * 0.75).abs() < 0.0001);
+        }
+    }
 }

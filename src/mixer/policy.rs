@@ -174,29 +174,40 @@ struct LabelValue {
     text: *const u16,
     padding: usize,
 }
+pub const ENDPOINT_IDS: [usize; 4] = [0, 1, 2, 4];
 fn parse_slot(kind: &str, slot: &str) -> Option<usize> {
-    let i = slot.strip_prefix("ClipifyMixer")?.parse::<usize>().ok()?;
-    matches!((kind, i), ("render", 0..=3) | ("capture", 4..=5)).then_some(i)
+    let raw = slot.strip_prefix("ClipifyMixer")?.parse::<usize>().ok()?;
+    let i = ENDPOINT_IDS.iter().position(|&n| n == raw)?;
+    (kind == if i == 3 { "capture" } else { "render" }).then_some(i)
 }
 #[test]
 fn slot_does_not_depend_on_label() {
-    for i in 0..6 {
-        let slot = format!("ClipifyMixer{i}");
+    for (i, n) in ENDPOINT_IDS.iter().enumerate() {
+        let id = format!("ClipifyMixer{n}");
         assert_eq!(
-            parse_slot(if i < 4 { "render" } else { "capture" }, &slot),
+            parse_slot(if i == 3 { "capture" } else { "render" }, &id),
             Some(i)
         );
         assert_eq!(
-            parse_slot(if i < 4 { "capture" } else { "render" }, &slot),
+            parse_slot(if i == 3 { "render" } else { "capture" }, &id),
             None
         );
     }
-    assert_eq!(parse_slot("render", "Gaming"), None);
-    assert_eq!(parse_slot("capture", "ClipifyMixer6"), None);
+    assert_eq!(parse_slot("render", "ClipifyMixer3"), None);
+    assert_eq!(parse_slot("capture", "ClipifyMixer5"), None);
 }
 pub fn mixer_slot(d: &super::AudioDevice) -> Option<usize> {
-    let (_, guid) = d.id.split_once("}.{")?;
-    let flow = if d.kind == "capture" {
+    parse_slot(&d.kind, &endpoint_key(&d.kind, &d.id)?)
+}
+pub fn retired(kind: &str, id: &str) -> bool {
+    matches!(
+        (kind, endpoint_key(kind, id).as_deref()),
+        ("render", Some("ClipifyMixer3")) | ("capture", Some("ClipifyMixer5"))
+    )
+}
+fn endpoint_key(kind: &str, id: &str) -> Option<String> {
+    let (_, guid) = id.split_once("}.{")?;
+    let flow = if kind == "capture" {
         "Capture"
     } else {
         "Render"
@@ -210,7 +221,7 @@ pub fn mixer_slot(d: &super::AudioDevice) -> Option<usize> {
     let slot: String = props
         .get_value("{f4b15b6f-8c3f-48b6-a115-42fde19ef05b},0")
         .ok()?;
-    parse_slot(&d.kind, &slot)
+    Some(slot)
 }
 fn needs_label(name: &str, n: &str) -> bool {
     name.is_empty()
@@ -223,7 +234,7 @@ fn needs_label(name: &str, n: &str) -> bool {
 }
 #[test]
 fn delayed_capture_names() {
-    for (slot, n) in [(4, "Microphone"), (5, "Stream")] {
+    for (slot, n) in [(3, "Microphone")] {
         assert_eq!(super::setup::LABELS[slot], n);
         assert!(needs_label("⭐ Clipify (Synchronous Audio Router)", n));
         assert!(!needs_label(&format!("⭐ Clipify ({n})"), n));

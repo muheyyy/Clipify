@@ -34,9 +34,9 @@ pub const CHANNELS: u32 = 2;
 pub const AAC_BYTES_PER_SECOND: u32 = 24_000; // 192 kbit/s stereo
 /// Hard upper bound; the MP4 stays playable everywhere with a handful.
 pub const MAX_TRACKS: usize = 6;
-type StreamPacket = (usize, i64, Vec<f32>);
+type MonitorPacket = (usize, i64, Vec<f32>);
 
-fn stream_mix_at(queues: &mut [VecDeque<(i64, Vec<f32>)>], at: i64) -> [f32; 2] {
+fn monitor_mix_at(queues: &mut [VecDeque<(i64, Vec<f32>)>], at: i64) -> [f32; 2] {
     let mut out = [0.0f32; 2];
     for q in queues {
         while q.front().is_some_and(|(pos, samples)| *pos + (samples.len() / 2) as i64 <= at) {
@@ -74,10 +74,6 @@ pub struct TrackSpec {
     pub volume: u32,
     #[serde(default)]
     pub noise_suppression: bool,
-    #[serde(default = "default_true")]
-    pub send_to_stream: bool,
-    #[serde(default = "default_100")]
-    pub stream_volume: u32,
     #[serde(default = "default_true")]
     pub send_to_monitor: bool,
     #[serde(default = "default_100")]
@@ -135,7 +131,6 @@ impl AudioCapture {
         tracks: Vec<TrackSpec>,
         gains: Vec<Arc<AtomicU32>>,
         health: Vec<Arc<TrackHealth>>,
-        streamer_output_device_id: String,
         monitor_output_device_id: String,
         origin_qpc: i64,
         ring: Arc<Mutex<RollingRingBuffer>>,
@@ -144,32 +139,19 @@ impl AudioCapture {
     ) -> Result<Self, RecorderError> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
-        let stream_target = streamer_output_device_id.clone();
         let monitor_target = monitor_output_device_id.clone();
         let default_render = list_audio_devices().into_iter()
             .find(|d| d.kind == "render" && d.is_default)
             .map(|d| d.id);
-        let stream_tx = if streamer_output_device_id.is_empty() {
+        let monitor_tx = if monitor_output_device_id.is_empty() {
             None
         } else {
-            let (tx, rx) = bounded::<StreamPacket>(128);
-            let stop_c = Arc::clone(&stop);
-            let status_c = Arc::clone(&status);
-            handles.push(std::thread::Builder::new()
-                .name("clipify-stream-mix".into())
-                .spawn(move || imp::run_stream_mix(streamer_output_device_id, rx, origin_qpc, stop_c, status_c))
-                .map_err(|e| RecorderError::Other(format!("stream mix thread: {e}")))?);
-            Some(tx)
-        };
-        let monitor_tx = if monitor_output_device_id.is_empty() || monitor_output_device_id == stream_target {
-            None
-        } else {
-            let (tx, rx) = bounded::<StreamPacket>(128);
+            let (tx, rx) = bounded::<MonitorPacket>(128);
             let stop_c = Arc::clone(&stop);
             let status_c = Arc::clone(&status);
             handles.push(std::thread::Builder::new()
                 .name("clipify-personal-mix".into())
-                .spawn(move || imp::run_stream_mix(monitor_output_device_id, rx, origin_qpc, stop_c, status_c))
+                .spawn(move || imp::run_monitor_mix(monitor_output_device_id, rx, origin_qpc, stop_c, status_c))
                 .map_err(|e| RecorderError::Other(format!("personal mix thread: {e}")))?);
             Some(tx)
         };
@@ -178,16 +160,13 @@ impl AudioCapture {
             let ring_c = Arc::clone(&ring);
             let gen_c = Arc::clone(&generation);
             let status_c = Arc::clone(&health[i]);
-            let feeds_itself = matches!(&spec.source, TrackSource::Device { device_id } if device_id == &stream_target)
-                || matches!(&spec.source, TrackSource::System if default_render.as_deref() == Some(stream_target.as_str()));
             let monitor_feeds_itself = matches!(&spec.source, TrackSource::Device { device_id } if device_id == &monitor_target)
                 || matches!(&spec.source, TrackSource::System if default_render.as_deref() == Some(monitor_target.as_str()));
-            let stream_c = if spec.send_to_stream && !feeds_itself { stream_tx.clone() } else { None };
             let monitor_c = if spec.send_to_monitor && !monitor_feeds_itself { monitor_tx.clone() } else { None };
             let h = std::thread::Builder::new()
                 .name(format!("clipify-audio-{i}"))
                 .spawn(move || {
-                    imp::run_track(i as u8, spec, gain, origin_qpc, stop_c, ring_c, gen_c, status_c, stream_c, monitor_c);
+                    imp::run_track(i as u8, spec, gain, origin_qpc, stop_c, ring_c, gen_c, status_c, monitor_c);
                 })
                 .map_err(|e| RecorderError::Other(format!("audio thread: {e}")))?;
             handles.push(h);
@@ -857,9 +836,9 @@ mod imp {
         out
     }
 
-    pub(super) fn run_stream_mix(
+    pub(super) fn run_monitor_mix(
         device_id: String,
-        rx: Receiver<StreamPacket>,
+        rx: Receiver<MonitorPacket>,
         origin_qpc: i64,
         stop: Arc<AtomicBool>,
         status: Arc<Mutex<Option<String>>>,
@@ -907,7 +886,7 @@ mod imp {
                     let output = std::slice::from_raw_parts_mut(buffer as *mut f32, n as usize * 2);
                     for frame in 0..n as usize {
                         let at = cursor + frame as i64;
-                        let [left, right] = stream_mix_at(&mut queues, at);
+                        let [left, right] = monitor_mix_at(&mut queues, at);
                         output[frame * 2] = left;
                         output[frame * 2 + 1] = right;
                     }
@@ -918,7 +897,7 @@ mod imp {
                 Ok(())
             })();
             if let Err(e) = result {
-                let msg = format!("Stream-Ausgang nicht verfügbar: {e}");
+                let msg = format!("Monitor-Ausgang nicht verfügbar: {e}");
                 log::warn!("[clipify::audio] {msg}");
                 *status.lock() = Some(msg);
             }
@@ -1078,8 +1057,7 @@ mod imp {
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
         health: Arc<TrackHealth>,
-        stream: Option<Sender<StreamPacket>>,
-        monitor: Option<Sender<StreamPacket>>,
+        monitor: Option<Sender<MonitorPacket>>,
     ) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -1269,11 +1247,6 @@ mod imp {
                         if let Some(denoiser) = denoiser.as_mut() { denoiser.process(&mut mix); }
                         pcm.clear();
                         pcm.extend(mix.iter().map(|v| ((v * g).clamp(-1.0, 1.0) * 32767.0) as i16));
-                        if let Some(tx) = &stream {
-                            let stream_gain = if g == 0.0 { 0.0 } else { spec.stream_volume.min(200) as f32 / 100.0 };
-                            let samples = mix.iter().map(|s| (*s * stream_gain).clamp(-1.0, 1.0)).collect();
-                            let _ = tx.try_send((index as usize, pos, samples));
-                        }
                         if let Some(tx) = &monitor {
                             let monitor_gain = if g == 0.0 { 0.0 } else { spec.monitor_volume.min(200) as f32 / 100.0 };
                             let samples = mix.iter().map(|s| (*s * monitor_gain).clamp(-1.0, 1.0)).collect();
@@ -1363,12 +1336,12 @@ mod tests {
         let source = std::env::var("CLIPIFY_TEST_MIC").map(|device_id| TrackSource::Input { device_id }).unwrap_or(TrackSource::Mic);
         let health = Arc::new(TrackHealth::new(source.clone()));
         let spec = TrackSpec { source, name:"Test".into(),volume:100,noise_suppression:false,
-            send_to_monitor:false,monitor_volume:100,send_to_stream:false,stream_volume:100 };
+            send_to_monitor:false,monitor_volume:100 };
         let mut origin = 0;
         unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&mut origin).unwrap(); }
         let ring = Arc::new(Mutex::new(RollingRingBuffer::new(10,16)));
         let capture = AudioCapture::start(vec![spec],vec![Arc::new(AtomicU32::new(1000))],vec![health.clone()],
-            String::new(),String::new(),origin,ring.clone(),
+            String::new(),origin,ring.clone(),
             Arc::new(AtomicU32::new(1)),Arc::new(Mutex::new(None))).unwrap();
         let until = Instant::now()+Duration::from_secs(9);
         let mut observed = false;
@@ -1401,11 +1374,11 @@ mod tests {
         let health = Arc::new(TrackHealth::new(source.clone()));
         health.fail_next.store(true,Ordering::Relaxed);
         let spec = TrackSpec { source, name:"Test".into(),volume:100,noise_suppression:false,
-            send_to_monitor:false,monitor_volume:100,send_to_stream:false,stream_volume:100 };
+            send_to_monitor:false,monitor_volume:100 };
         let mut origin = 0;
         unsafe { windows::Win32::System::Performance::QueryPerformanceCounter(&mut origin).unwrap(); }
         let capture = AudioCapture::start(vec![spec],vec![Arc::new(AtomicU32::new(1000))],vec![health.clone()],
-            String::new(),String::new(),origin,Arc::new(Mutex::new(RollingRingBuffer::new(5,16))),
+            String::new(),origin,Arc::new(Mutex::new(RollingRingBuffer::new(5,16))),
             Arc::new(AtomicU32::new(1)),Arc::new(Mutex::new(None))).unwrap();
         let deadline = Instant::now()+Duration::from_secs(6);
         let mut observed = false;
@@ -1420,13 +1393,13 @@ mod tests {
     }
 
     #[test]
-    fn stream_mix_aligns_channels_and_releases_old_audio() {
+    fn monitor_mix_aligns_channels_and_releases_old_audio() {
         let mut queues = vec![VecDeque::from([(10, vec![0.25, 0.5, 0.5, 0.25])]),
                               VecDeque::from([(11, vec![0.5, 0.25])])];
-        assert_eq!(stream_mix_at(&mut queues, 9), [0.0, 0.0]);
-        assert_eq!(stream_mix_at(&mut queues, 10), [0.25, 0.5]);
-        assert_eq!(stream_mix_at(&mut queues, 11), [1.0, 0.5]);
-        assert_eq!(stream_mix_at(&mut queues, 12), [0.0, 0.0]);
+        assert_eq!(monitor_mix_at(&mut queues, 9), [0.0, 0.0]);
+        assert_eq!(monitor_mix_at(&mut queues, 10), [0.25, 0.5]);
+        assert_eq!(monitor_mix_at(&mut queues, 11), [1.0, 0.5]);
+        assert_eq!(monitor_mix_at(&mut queues, 12), [0.0, 0.0]);
         assert!(queues.iter().all(VecDeque::is_empty));
     }
 }
@@ -1439,9 +1412,9 @@ mod tests {
 mod imp {
     use super::*;
 
-    pub(super) fn run_stream_mix(
+    pub(super) fn run_monitor_mix(
         _device_id: String,
-        _rx: Receiver<StreamPacket>,
+        _rx: Receiver<MonitorPacket>,
         _origin_qpc: i64,
         stop: Arc<AtomicBool>,
         _status: Arc<Mutex<Option<String>>>,
@@ -1477,8 +1450,7 @@ mod imp {
         ring: Arc<Mutex<RollingRingBuffer>>,
         generation: Arc<AtomicU32>,
         _status: Arc<TrackHealth>,
-        _stream: Option<Sender<StreamPacket>>,
-        _monitor: Option<Sender<StreamPacket>>,
+        _monitor: Option<Sender<MonitorPacket>>,
     ) {
         // 21.3 ms AAC frames of silence keep the muxer path exercised.
         let frame_hns = 1024 * HNS_PER_SECOND / SAMPLE_RATE as i64;

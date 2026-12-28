@@ -6,12 +6,18 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or !(Select-String -Quiet -SimpleMatch
 $dir="target\installer"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $file="$dir\Clipify-Native-$version-x64.msi"
-$license="{\rtf1\ansi\fs20 This upgrade replaces older Clipify installations. Save any pending replays and quit both apps before installing. Saved videos are not removed.\par\par "+((Get-Content LICENSE) -join "\par ")+"}"
+$license="{\rtf1\ansi\fs20 This upgrade replaces older Clipify installations. Save pending replays first. Use Install and restart inside Clipify to close both apps automatically. For manual setup, quit Clipify and Mixer first. Saved videos are not removed.\par\par "+((Get-Content LICENSE) -join "\par ")+"}"
 Set-Content "$dir\license.rtf" $license -Encoding ascii
 & "$Wix\candle.exe" -nologo -arch x64 "-dVersion=$version" -out "$dir\Native.wixobj" installer\Native.wxs
 if($LASTEXITCODE){throw "WiX compile failed"}
 & "$Wix\light.exe" -nologo -ext WixUIExtension -cultures:en-us -out $file "$dir\Native.wixobj"
 if($LASTEXITCODE){throw "WiX link failed"}
+$env:CLIPIFY_SETUP_MSI=(Resolve-Path $file).Path
+try {
+    cargo build --locked --offline --release --features setup-exe --bin clipify-setup
+    if($LASTEXITCODE){throw "Setup EXE build failed"}
+    Copy-Item -LiteralPath "target/release/clipify-setup.exe" -Destination "$dir/Clipify-Setup-$version-x64.exe" -Force
+} finally { Remove-Item Env:CLIPIFY_SETUP_MSI }
 if($Sign){
     $key=[Security.Cryptography.CngKey]::Open("Clipify.Native.Release.v1")
     $pub=$key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)

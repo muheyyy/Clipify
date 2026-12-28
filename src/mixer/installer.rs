@@ -45,17 +45,15 @@ pub fn install() -> Result<Outcome, String> {
             return Err("Could not download SAR from GitHub.".into());
         }
         let _verified = verify(&path)?;
-        let status = Command::new(system.join("msiexec.exe"))
-            .arg("/i")
-            .arg(&path)
-            .arg("/norestart")
-            .status()
-            .map_err(|e| e.to_string())?;
-        match status.code() {
-            Some(0) => Ok(Outcome::Ready),
-            Some(3010) => Ok(Outcome::Restart),
-            Some(1602) => Ok(Outcome::Cancelled),
-            _ => Err(format!("Installer exited with {status}")),
+        let log = super::home().join("mixer-install.log");
+        match crate::msi::run(&path, &log, false)? {
+            0 => Ok(Outcome::Ready),
+            3010 => Ok(Outcome::Restart),
+            1602 => Ok(Outcome::Cancelled),
+            code => Err(format!(
+                "Driver setup failed ({code}). See {}",
+                log.display()
+            )),
         }
     })();
     let _ = std::fs::remove_file(path);

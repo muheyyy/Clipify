@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.3 — Mixer and Windows setup
+
+- The experimental Mixer now has three tabs with color-coded channels, live levels and one-click app assignments.
+- Choose your headset and microphone together under **Devices**. Routing starts when both are ready.
+- Discord uses the Chat fader again. Select **Clipify (Chat)** for Discord output and **Clipify (Microphone)** for input. Echo Guard is on by default. Check audio with a listener before sharing your screen.
+- Gaming, Chat, Media and Microphone are the four Mixer tracks. Aux and Stream Mix have been removed. Reassign any apps or OBS sources that used them. Saved clips are unchanged.
+- Windows setup now requests administrator approval directly. The MSI and its signature remain available for the in-app updater.
+- When upgrading from 3.5.2, quit Mixer from the tray first. The new updater handles this automatically for subsequent versions.
+
 ## 3.5.2 — Discord direct
 
 - The setup prompt, Audio Tracks settings and mixer window now identify Clipify Mixer as experimental.
