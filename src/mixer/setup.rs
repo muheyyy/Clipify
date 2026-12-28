@@ -50,7 +50,7 @@ fn discord_restores_once_without_duplicate_audio() {
 pub fn slots(devices: &[AudioDevice]) -> Slots {
     let mut ids = Slots::default();
     for d in devices {
-        if let Some(i) = policy::mixer_slot(d) {
+        if let Some(i) = policy::mixer_slot(d).filter(|i| *i < ids.len()) {
             ids[i] = d.id.clone();
         }
     }
@@ -406,7 +406,7 @@ impl Setup {
         }
     }
 }
-fn shell_running() -> bool {
+pub(crate) fn shell_running() -> bool {
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::FindWindowW(
             None,

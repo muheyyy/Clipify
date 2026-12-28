@@ -657,6 +657,32 @@ impl Preview {
             });
         });
     }
+    pub(super) fn relay_warning(&self) -> Option<String> {
+        if !self.plan.active || !self.processing.discord_video || !self.processing.echo_guard {
+            return None;
+        }
+        let (controls, ..) = self.host.as_ref()?;
+        if self.voice.echo_status.load(Relaxed) == 2 {
+            return Some("Echo Guard is checking devices. Video relay paused.".into());
+        }
+        if let Some(msg) = *controls.video.warning.lock() {
+            return Some(msg.into());
+        }
+        if let Some(msg) = &self.snapshot.video_error {
+            return Some(msg.clone());
+        }
+        let discord = |exe: &str| setup::DISCORD.iter().any(|d| exe.eq_ignore_ascii_case(d));
+        if self.plan.video_pid == 0
+            && self
+                .snapshot
+                .apps
+                .iter()
+                .any(|a| discord(&a.exe) && category(&a.exe, &self.plan.rules) == Some(1))
+        {
+            return Some("No active Discord audio on Chat. In a call? Select Clipify (Chat) under Discord → Voice & Video → Output Device.".into());
+        }
+        None
+    }
     fn echo_guard(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -676,6 +702,41 @@ impl Preview {
                     },
                 );
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled(
+                    self.processing.echo_guard,
+                    Checkbox::new(&mut self.processing.discord_video, "Discord video relay"),
+                );
+                if self.processing.discord_video {
+                    let active = self
+                        .host
+                        .as_ref()
+                        .is_some_and(|(c, ..)| c.video.playing.load(Relaxed));
+                    note(
+                        ui,
+                        if !self.processing.echo_guard {
+                            "Enable Echo Guard"
+                        } else if !self.plan.active {
+                            "Routing paused"
+                        } else if self.relay_warning().is_some() {
+                            "Paused"
+                        } else if active {
+                            "Video → Media"
+                        } else if self.plan.video_pid != 0
+                            && self.snapshot.routed_video_pid == self.plan.video_pid
+                        {
+                            "Ready"
+                        } else if self.plan.video_pid != 0 {
+                            "Checking app route"
+                        } else {
+                            "Waiting for Discord on Chat"
+                        },
+                    );
+                }
+            });
+            if self.processing.discord_video {
+                note(ui,"Set Discord to Auto or Chat in Apps. In Discord, select Clipify (Chat) explicitly for calls. Other Discord sounds also go to Media.");
+            }
             ui.horizontal_wrapped(|ui|{
                 note(ui,"Discord output");
                 ui.colored_label(readable(ui,tint(1)),"Clipify (Chat)");

@@ -8,6 +8,7 @@ mod installer;
 mod policy;
 mod routing;
 pub(super) mod setup;
+mod video;
 mod voice;
 use routing::{category, Plan, Rules, Snapshot};
 use std::sync::{atomic::Ordering::Relaxed, Arc};
@@ -121,6 +122,7 @@ pub(super) fn display_name(name: &str) -> String {
 }
 pub(super) fn ui_devices() -> Vec<AudioDevice> {
     let mut devices = list_audio_devices();
+    devices.retain(|d| policy::mixer_slot(d) != Some(4));
     for d in &mut devices {
         d.name = display_name(&d.name);
     }
@@ -217,6 +219,7 @@ impl Preview {
             plan: Plan {
                 rules,
                 active: false,
+                video_pid: 0,
             },
             snapshot: Default::default(),
 
@@ -334,6 +337,30 @@ impl Preview {
         }
     }
     fn poll(&mut self) {
+        let pid = self.host.as_ref().map_or(0, |(c, ..)| {
+            let enabled = self.plan.active
+                && self.processing.echo_guard
+                && self.processing.discord_video
+                && self.ready;
+            c.video.enabled.store(enabled, Relaxed);
+            c.video.routed.store(
+                if enabled && self.snapshot.routed_video_pid == self.plan.video_pid {
+                    self.snapshot.routed_video_pid
+                } else {
+                    0
+                },
+                Relaxed,
+            );
+            if enabled {
+                c.video.pid.load(Relaxed)
+            } else {
+                0
+            }
+        });
+        if self.plan.video_pid != pid {
+            self.plan.video_pid = pid;
+            self.refresh();
+        }
         if let Some((_, rx, _)) = &self.worker {
             for s in rx.try_iter() {
                 self.snapshot = s
@@ -762,6 +789,9 @@ impl eframe::App for Preview {
             )
             .show(ctx, |ui| {
                 self.navigation(ui);
+                if let Some(message) = self.relay_warning() {
+                    ui.colored_label(readable(ui, rgb(ORANGE)), message);
+                }
                 for text in [&self.device_status, &self.snapshot.error] {
                     if !text.is_empty() {
                         ui.colored_label(readable(ui, rgb(ORANGE)), text);

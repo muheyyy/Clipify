@@ -7,6 +7,7 @@ const N: usize = 480;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub discord_video: bool,
     pub echo_guard: bool,
     pub input: String,
     pub output: String,
@@ -22,6 +23,7 @@ impl Default for Settings {
             input: String::new(),
             output: String::new(),
             echo_guard: true,
+            discord_video: true,
             denoise: true,
             gate: true,
             threshold: -52,

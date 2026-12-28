@@ -3,6 +3,48 @@ use parking_lot::Mutex;
 use rodio::{OutputStream, Sink, Source};
 use std::path::Path;
 use std::sync::Arc;
+
+// Use only the editor's output stream. A process-wide rule would also route the
+// mixer host into its own input when both apps use the installed executable.
+fn preview_device() -> Option<cpal::Device> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    if !mixer::setup::shell_running() {
+        return None;
+    }
+    let devices = list_audio_devices();
+    let media = &mixer::setup::slots(&devices)[2];
+    if media.is_empty() {
+        return None;
+    }
+    let target = devices.iter().find(|d| d.kind == "render" && d.id == *media)?;
+    let mut matches = cpal::default_host().output_devices().ok()?
+        .filter(|d| d.name().ok().as_ref() == Some(&target.name));
+    let device = matches.next()?;
+    matches.next().is_none().then_some(device)
+}
+
+fn preview_output() -> Result<(OutputStream, rodio::OutputStreamHandle), rodio::StreamError> {
+    if let Some(device) = preview_device() {
+        match OutputStream::try_from_device(&device) {
+            Ok(stream) => {
+                log("Editor playback via Clipify Media");
+                return Ok(stream);
+            }
+            Err(e) => log(&format!("Editor Media unavailable, using default output: {e}")),
+        }
+    }
+    OutputStream::try_default()
+}
+
+#[test]
+#[ignore = "Requires a running Mixer. Opens a silent stream on the editor output."]
+fn live_editor_media() {
+    use cpal::traits::DeviceTrait;
+    let device = preview_device().expect("unique active Clipify Media output");
+    let (_stream,handle) = OutputStream::try_from_device(&device).unwrap();
+    let _sink = Sink::try_new(&handle).unwrap();
+    println!("Editor output opened on {}",device.name().unwrap());
+}
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Edit {
@@ -587,7 +629,7 @@ impl Editor {
                         }
                     }
                     if n > 0 {
-                        match OutputStream::try_default()
+                        match preview_output()
                             .map_err(|e| e.to_string())
                             .and_then(|(stream, h)| {
                                 Sink::try_new(&h)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.4 — Discord video relay
+
+- Clipify’s editor now plays through Media when available, with Windows playback as a fallback.
+- The experimental Mixer can relay Discord desktop attachments and other Discord playback to Media while calls stay on Chat. No SteelSeries Sonar installation is needed.
+- Echo Guard and Discord video relay default to on. Existing opt-outs are preserved. Mixer checks the active Discord, PTB or Canary session, retries on failure and warns when it can’t find Chat audio.
+
+**One-time setup** · In Mixer → Apps, set Discord to **Auto** or **Chat**. In Discord → Voice & Video, explicitly select **Clipify (Chat)** for output. Leave the new **Clipify (Video)** device to Mixer. It feeds the existing Media track. Check your stream with a listener before sharing.
+
 ## 3.5.3 — Mixer and Windows setup
 
 - The experimental Mixer now has three tabs with color-coded channels, live levels and one-click app assignments.

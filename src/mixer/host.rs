@@ -122,13 +122,14 @@ fn request<I, O>(
 }
 #[derive(Default)]
 pub struct Controls {
+    pub video: super::video::Feed,
     pub voice: Arc<super::voice::Voice>,
     pub gain: [AtomicU32; 3],
     pub peak: [AtomicU32; 3],
     pub stop: AtomicBool,
 }
 type Notice = (u32, OwnedHandle);
-type Events = Arc<parking_lot::Mutex<[Option<Notice>; 4]>>;
+type Events = Arc<parking_lot::Mutex<[Option<Notice>; 5]>>;
 fn notify(file: Arc<File>, ctl: Arc<Controls>, events: Events) {
     while !ctl.stop.load(Acquire) {
         let mut items = [[0u64; 2]; 16];
@@ -142,7 +143,7 @@ fn notify(file: Arc<File>, ctl: Arc<Controls>, events: Events) {
             }
             let event = unsafe { OwnedHandle::from_raw_handle(handle as _) };
             let idx = (data >> 32) as usize;
-            if idx < 4 {
+            if idx < 5 {
                 events.lock()[idx] = Some((data as u32, event));
             }
         }
@@ -176,7 +177,7 @@ impl Mixer {
         if self.enabled.load(Acquire) {
             self.preview.pull(v, &mut mic, &mut self.block);
         }
-        for i in 0..4 {
+        for i in 0..5 {
             // The Arc<File> keeps the driver's shared section alive throughout the callback.
             let reg = |k: usize| unsafe {
                 &*((self.base + AREA as usize + i * 28 + k * 4) as *const AtomicU32)
@@ -231,6 +232,10 @@ impl Mixer {
                 }
             }
             if i == 3 {
+                continue;
+            }
+            if i == 4 {
+                self.ctl.video.push(&samples);
                 continue;
             }
             self.ctl.peak[i].fetch_max((peak * 10000.) as u32, Relaxed);
@@ -291,6 +296,7 @@ pub fn run(
     let n = request(
         &file,
         0x0022c007,
+        // Keep the known-good SAR buffer parameters independent of endpoint count.
         &[AREA, PERIOD as u32 * 2, 48000, 2, 4],
         &mut layout,
         &ctl.stop,
@@ -304,9 +310,13 @@ pub fn run(
     {
         return Err("Unexpected SAR shared memory layout".into());
     }
-    for (i, label) in super::NAMES.iter().chain(["Microphone"].iter()).enumerate() {
+    for (i, label) in super::NAMES
+        .iter()
+        .chain(["Microphone", "Video"].iter())
+        .enumerate()
+    {
         let ep = Endpoint {
-            kind: if i < 3 { 2 } else { 1 },
+            kind: if i == 3 { 1 } else { 2 },
             index: i as u32,
             channels: 2,
             // Preserve the microphone's original Windows identity while compacting SAR indices.
@@ -381,6 +391,7 @@ pub fn run(
     let mut input = None;
     let mut retry = std::time::Instant::now();
     let mut guard = super::echo::Guard::default();
+    let mut relay = super::video::Relay::default();
     let mut check = std::time::Instant::now();
     while !ctl.stop.load(Acquire) {
         let v = &ctl.voice;
@@ -399,6 +410,7 @@ pub fn run(
             check = std::time::Instant::now()
                 + std::time::Duration::from_millis(if state == 2 { 2500 } else { 500 });
         }
+        relay.tick(&ctl);
         let name = v.settings.lock().input.clone();
         if last.as_ref() != Some(&name)
             || (!name.is_empty()
@@ -417,6 +429,7 @@ pub fn run(
         }
         std::thread::sleep(std::time::Duration::from_millis(100))
     }
+    drop(relay);
     drop(guard);
     ctl.voice.echo_status.store(0, Relaxed);
     drop(input);

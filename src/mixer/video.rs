@@ -1,0 +1,303 @@
+//! Dedicated SAR render endpoint -> one Media playback stream.
+//! Chat, the microphone and the physical headset are never audio sources here.
+use super::{echo, host::Controls, policy};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use parking_lot::Mutex;
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering::*},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use windows::Win32::{Media::Audio::*, System::Com::*};
+
+#[derive(Default)]
+pub struct Feed {
+    pub enabled: AtomicBool,
+    pub pid: AtomicU32,
+    pub routed: AtomicU32,
+    pub warning: Mutex<Option<&'static str>>,
+    callbacks: AtomicU32,
+    pub playing: AtomicBool,
+    failed: AtomicBool,
+    queue: Mutex<VecDeque<f32>>,
+}
+impl Feed {
+    fn permit(&self, allow: bool) {
+        if self.playing.swap(allow, AcqRel) && !allow {
+            self.queue.lock().clear();
+        }
+    }
+    pub fn push(&self, samples: &[f32]) {
+        if !self.playing.load(Acquire) {
+            return;
+        }
+        if let Some(mut q) = self.queue.try_lock() {
+            if !self.playing.load(Acquire) {
+                return;
+            }
+            if q.len() + samples.len() > 4800 {
+                q.clear();
+            }
+            q.extend(samples);
+        }
+    }
+    fn pull(&self, out: &mut [f32]) {
+        self.callbacks.fetch_add(1, Relaxed);
+        out.fill(0.);
+        if let Some(mut q) = self.queue.try_lock() {
+            if !self.playing.load(Acquire) {
+                return;
+            }
+            let n = out.len().min(q.len());
+            for (dst, s) in out.iter_mut().zip(q.drain(..n)) {
+                *dst = s;
+            }
+        }
+    }
+}
+
+struct Devices {
+    chat: IAudioSessionManager2,
+    video: IAudioSessionManager2,
+    media: String,
+}
+impl Devices {
+    fn open() -> Result<Self, String> {
+        let devices = super::list_audio_devices();
+        let find = |slot| {
+            let mut candidates = devices
+                .iter()
+                .filter(|d| policy::mixer_slot(d) == Some(slot));
+            let d = candidates.next().ok_or("Waiting for Clipify devices")?;
+            if candidates.next().is_some() {
+                return Err("Ambiguous Clipify device");
+            }
+            Ok(d)
+        };
+        let e: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+                .map_err(|e| e.to_string())?;
+        let manager = |slot| -> Result<_, String> {
+            echo::manager(&e, &find(slot)?.id).map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            chat: manager(1)?,
+            video: manager(4)?,
+            media: find(2)?.name.clone(),
+        })
+    }
+    fn active(&self) -> Result<(u32, bool), String> {
+        let chat = echo::sessions(&self.chat).map_err(|e| e.to_string())?;
+        let mut ids = chat
+            .iter()
+            .map(|(pid, _)| *pid)
+            .filter(|pid| echo::discord(*pid));
+        let Some(pid) = ids.next() else {
+            return Ok((0, false));
+        };
+        if ids.any(|id| id != pid) {
+            return Err("Multiple Discord clients on Chat".into());
+        }
+        let video = echo::sessions(&self.video).map_err(|e| e.to_string())?;
+        if !video.is_empty() && !only_discord(pid, video.iter().map(|(id, _)| *id)) {
+            return Err("Unexpected app on Clipify Video".into());
+        }
+        Ok((pid, !video.is_empty()))
+    }
+}
+fn only_discord(pid: u32, mut sessions: impl Iterator<Item = u32>) -> bool {
+    pid != 0 && sessions.next() == Some(pid) && sessions.all(|id| id == pid)
+}
+fn stream(name: &str, ctl: &Arc<Controls>) -> Result<cpal::Stream, String> {
+    let mut devices = cpal::default_host()
+        .output_devices()
+        .map_err(|e| e.to_string())?
+        .filter(|d| d.name().ok().as_deref() == Some(name));
+    let dev = devices.next().ok_or("Missing Media")?;
+    if devices.next().is_some() {
+        return Err("Ambiguous Media".into());
+    }
+    let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+    if (cfg.channels(), cfg.sample_rate().0, cfg.sample_format())
+        != (2, 48000, cpal::SampleFormat::F32)
+    {
+        return Err("Media must be 48 kHz stereo".into());
+    }
+    let audio = ctl.clone();
+    let err = ctl.clone();
+    ctl.video.queue.lock().reserve(4800);
+    let s = dev
+        .build_output_stream(
+            &cfg.into(),
+            move |out: &mut [f32], _| audio.video.pull(out),
+            move |_| err.video.failed.store(true, Release),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    s.play().map_err(|e| e.to_string())?;
+    Ok(s)
+}
+// Require stable Chat both before and after the Windows default changes.
+// A Discord client using Default can move its call along with the video.
+#[derive(Default)]
+struct Link {
+    candidate: u32,
+    since: Option<Instant>,
+    confirmed: Option<Instant>,
+    lost: Option<(u32, Instant)>,
+}
+impl Link {
+    fn observe(&mut self, now: Instant, pid: u32, routed: u32) -> (u32, bool) {
+        if pid != self.candidate {
+            if self.candidate != 0 && self.candidate == routed && pid == 0 {
+                self.lost = Some((self.candidate, now));
+            }
+            self.candidate = pid;
+            self.since = Some(now);
+            self.confirmed = None;
+        }
+        if pid == 0
+            || self.lost.is_some_and(|(old, time)| {
+                old == pid && now.duration_since(time) < Duration::from_secs(15)
+            })
+        {
+            self.confirmed = None;
+            return (0, false);
+        }
+        if self
+            .since
+            .is_none_or(|t| now.duration_since(t) < Duration::from_millis(800))
+        {
+            return (0, false);
+        }
+        if pid != routed {
+            self.confirmed = None;
+            return (pid, false);
+        }
+        let start = *self.confirmed.get_or_insert(now);
+        (pid, now.duration_since(start) >= Duration::from_millis(600))
+    }
+}
+#[derive(Default)]
+pub struct Relay {
+    devices: Option<Devices>,
+    output: Option<cpal::Stream>,
+    retry: Option<Instant>,
+    link: Link,
+    last_callback: Option<(u32, Instant)>,
+}
+impl Relay {
+    pub fn tick(&mut self, ctl: &Arc<Controls>) {
+        let feed = &ctl.video;
+        if !feed.enabled.load(Acquire) || ctl.voice.echo_status.load(Acquire) == 2 {
+            *feed.warning.lock() = None;
+            feed.permit(false);
+            feed.pid.store(0, Release);
+            *self = Self::default();
+            return;
+        }
+        if self.retry.is_some_and(|t| t > Instant::now()) {
+            return;
+        }
+        if let Err(e) = self.update(ctl) {
+            feed.permit(false);
+            feed.pid.store(0, Release);
+            self.output = None;
+            self.devices = None;
+            self.link = Link::default();
+            self.last_callback = None;
+            *feed.warning.lock() = Some(match e.as_str() {
+                "Multiple Discord clients on Chat" => {
+                    "Multiple Discord clients on Chat. Relay paused."
+                }
+                "Unexpected app on Clipify Video" => {
+                    "Another app is on Clipify Video. Relay paused."
+                }
+                _ => "Video relay unavailable. Retrying with normal Chat routing.",
+            });
+            self.retry = Some(Instant::now() + Duration::from_secs(3));
+            log::warn!("Discord video relay: {e}");
+        }
+    }
+    fn update(&mut self, ctl: &Arc<Controls>) -> Result<(), String> {
+        if self.devices.is_none() {
+            self.devices = Some(Devices::open()?);
+        }
+        let d = self.devices.as_ref().unwrap();
+        let (pid, allowed) = d.active()?;
+        let feed = &ctl.video;
+        if feed.failed.swap(false, AcqRel) {
+            return Err("Media stream disconnected".into());
+        }
+        *feed.warning.lock() = None;
+        let now = Instant::now();
+        let (pid, confirmed) = self.link.observe(now, pid, feed.routed.load(Acquire));
+        if pid == 0 {
+            self.last_callback = None;
+            feed.permit(false);
+            feed.pid.store(0, Release);
+            self.output = None;
+            return Ok(());
+        }
+        if self.output.is_none() {
+            self.output = Some(stream(&d.media, ctl)?);
+        }
+        let count = feed.callbacks.load(Acquire);
+        match self.last_callback {
+            Some((n, t)) if n == count && now.duration_since(t) > Duration::from_secs(2) => {
+                return Err("Media callback stalled".into())
+            }
+            Some((n, _)) if n == count => {}
+            _ => self.last_callback = Some((count, now)),
+        }
+        feed.pid.store(pid, Release);
+        feed.permit(confirmed && allowed);
+        Ok(())
+    }
+}
+#[test]
+fn video_excludes_missing_or_unrelated_sessions() {
+    assert!(only_discord(7, [7].into_iter()));
+    assert!(!only_discord(7, [].into_iter()));
+    assert!(!only_discord(7, [7, 9].into_iter()));
+    assert!(!only_discord(0, [0].into_iter()));
+}
+#[test]
+fn video_queue_bounded_and_cleared_on_call_loss() {
+    let f = Feed::default();
+    f.permit(true);
+    for _ in 0..50 {
+        f.push(&[0.5; 480])
+    }
+    assert!(f.queue.lock().len() <= 4800);
+    let mut out = [0.; 10];
+    f.pull(&mut out);
+    assert_eq!(out, [0.5; 10]);
+    f.permit(false);
+    f.push(&[1.; 10]);
+    f.permit(true);
+    f.pull(&mut out);
+    assert_eq!(out, [0.; 10]);
+}
+
+#[test]
+fn discord_requires_confirmed_chat_and_recovers_after_restart() {
+    let mut link = Link::default();
+    let start = Instant::now();
+    let mut check = |ms, pid, ack| link.observe(start + Duration::from_millis(ms), pid, ack);
+    assert_eq!(check(0, 12, 0), (0, false));
+    assert_eq!(check(900, 12, 0), (12, false));
+    assert_eq!(check(1000, 12, 12), (12, false));
+    assert_eq!(check(1700, 12, 12), (12, true));
+    assert_eq!(check(1800, 0, 12), (0, false));
+    assert_eq!(check(2000, 12, 0), (0, false));
+    assert_eq!(check(4000, 12, 0), (0, false));
+    assert_eq!(check(4200, 13, 12), (0, false));
+    assert_eq!(check(5100, 13, 12), (13, false));
+    assert_eq!(check(5200, 13, 13), (13, false));
+    assert_eq!(check(5900, 13, 13), (13, true));
+    assert_eq!(check(6000, 13, 0), (13, false));
+}

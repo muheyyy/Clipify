@@ -174,7 +174,7 @@ struct LabelValue {
     text: *const u16,
     padding: usize,
 }
-pub const ENDPOINT_IDS: [usize; 4] = [0, 1, 2, 4];
+pub const ENDPOINT_IDS: [usize; 5] = [0, 1, 2, 4, 6];
 fn parse_slot(kind: &str, slot: &str) -> Option<usize> {
     let raw = slot.strip_prefix("ClipifyMixer")?.parse::<usize>().ok()?;
     let i = ENDPOINT_IDS.iter().position(|&n| n == raw)?;
@@ -257,7 +257,7 @@ pub fn repair_names(devices: &[super::AudioDevice]) -> windows::core::Result<()>
     };
     for d in devices {
         let Some(slot) = mixer_slot(&d) else { continue };
-        let n = super::setup::LABELS[slot];
+        let n = super::setup::LABELS.get(slot).copied().unwrap_or("Video");
         if !needs_label(&d.name, n) {
             continue;
         }

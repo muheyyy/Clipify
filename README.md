@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.3 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.3/Clipify-Setup-3.5.3-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.3) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.4 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.4/Clipify-Setup-3.5.4-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.4) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.3** · [Clipify Mixer](#clipify-mixer) adds one-click app routing and Discord Echo Guard. Windows users can now launch setup directly from the EXE.
+**New in 3.5.4** · [Clipify Mixer](#clipify-mixer) can send Discord videos and editor playback to Media while voice calls stay on Chat.
 
 ## Save your first clip
 
@@ -30,7 +30,9 @@ Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**.
 1. Under **Devices**, choose your headset and physical microphone. Routing starts automatically when both are ready.
 2. Open **Apps** to change a channel or use **Add app** for a custom executable.
 3. Check **Gaming**, **Chat**, **Media** and **Microphone** under **Audio Tracks**. Setup assigns them once and restarts capture.
-4. In Discord, select **Clipify (Chat)** as output and **Clipify (Microphone)** as input. Echo Guard is enabled by default. Check your stream with a listener.
+4. Set Discord to **Auto** or **Chat** under **Mixer → Apps**. In Discord → Voice & Video, explicitly select **Clipify (Chat)** for output and **Clipify (Microphone)** for input. Check your stream with a listener.
+
+**Discord video relay** and **Echo Guard** are enabled by default under **Mixer → Devices**. The relay uses **Clipify (Video)** internally for Discord desktop attachments and other playback. Leave that endpoint unassigned in Discord and your recording tracks. The audio goes to **Media**. Mixer checks for an active Chat session, retries after interruptions and supports Discord, PTB and Canary.
 
 Closing the Mixer window keeps routing active. Use its tray icon to reopen it or quit. If you previously used Aux or Stream Mix, choose another source in your apps or OBS.
 
@@ -59,9 +61,9 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.3
+## Updating to 3.5.4
 
-> **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. Future in-app updates from 3.5.3 close both apps automatically.
+> **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. The 3.5.3 in-app updater closes both apps automatically.
 
 **Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
 

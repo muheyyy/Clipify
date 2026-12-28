@@ -34,6 +34,7 @@ pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
 }
 #[derive(Clone, Default, PartialEq)]
 pub struct Plan {
+    pub video_pid: u32,
     pub active: bool,
     pub rules: Rules,
 }
@@ -51,6 +52,8 @@ fn discord_uses_real_chat_output() {
 }
 #[derive(Default)]
 pub struct Snapshot {
+    pub routed_video_pid: u32,
+    pub video_error: Option<String>,
     pub mixer_ids: super::setup::Slots,
     pub inputs: Vec<AudioDevice>,
     pub apps: Vec<AudioApp>,
@@ -174,6 +177,20 @@ pub(super) fn test_default(
     );
     dev
 }
+fn prefer_active_client(apps: &mut Vec<AudioApp>, exe: &str, pid: u32) {
+    if let Some(app) = apps
+        .iter_mut()
+        .find(|app| app.exe.eq_ignore_ascii_case(exe))
+    {
+        app.pid = pid;
+    } else {
+        apps.push(AudioApp {
+            exe: exe.into(),
+            pid,
+            title: exe.trim_end_matches(".exe").into(),
+        });
+    }
+}
 fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     // Capture endpoints can arrive after SAR's render endpoints or revert to
     // generic names. Recheck on the existing worker, never on the audio thread.
@@ -181,6 +198,10 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     if let Err(e) = policy::repair_names(&devices) {
         log::warn!("Clipify device labels: {e}");
     }
+    let video = devices
+        .iter()
+        .find(|d| policy::mixer_slot(d) == Some(4))
+        .map(|d| d.id.clone());
     for d in &mut devices {
         d.name = super::display_name(&d.name);
     }
@@ -196,6 +217,13 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
         driver: host::installed(),
         ..Default::default()
     };
+    // list_audio_apps deduplicates by EXE. An older Chromium audio session
+    // can still be enumerated first when Discord replaces its voice worker.
+    if plan.active && plan.video_pid != 0 {
+        if let Some(exe) = echo::discord_exe(plan.video_pid) {
+            prefer_active_client(&mut s.apps, exe, plan.video_pid);
+        }
+    }
     s.apps.retain(|a| {
         !matches!(
             a.exe.to_ascii_lowercase().as_str(),
@@ -211,10 +239,36 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     };
     s.available = true;
     for app in &s.apps {
+        let split = video.is_some()
+            && split_discord(plan, &app.exe, app.pid)
+            && echo::discord_exe(app.pid).is_some_and(|exe| exe.eq_ignore_ascii_case(&app.exe));
         let dest = category(&app.exe, &plan.rules)
-            .map(|k| plan.rules.outputs[k].as_str())
+            .map(|k| {
+                if split {
+                    video.as_deref().unwrap()
+                } else {
+                    plan.rules.outputs[k].as_str()
+                }
+            })
             .filter(|id| plan.active && s.outputs.iter().any(|d| d.id == *id));
         let msg = match route(&policy, app, dest, j) {
+            Ok(_) if split && dest.is_some() => {
+                s.routed_video_pid = app.pid;
+                "Chat + Media".into()
+            }
+            Err(e) if split => {
+                // A failed second role must not strand the first on Video.
+                let chat = &plan.rules.outputs[1];
+                let fallback = (!chat.is_empty() && s.outputs.iter().any(|d| d.id == *chat))
+                    .then_some(chat.as_str());
+                let msg = match route(&policy, app, fallback, j) {
+                    Ok(_) => "Video relay unavailable. Using Chat and retrying.".to_owned(),
+                    Err(reason) => format!("Check Discord output in Windows. {reason}"),
+                };
+                log::warn!("Discord relay route: {e}");
+                s.video_error = Some(msg);
+                "Check routing".into()
+            }
             Ok(msg) => msg,
             Err(e) => format!("Skipped • {e}"),
         };
@@ -222,6 +276,43 @@ fn scan(plan: &Plan, j: &mut Journal) -> Snapshot {
     }
     s.pending = j.len();
     s
+}
+fn split_discord(plan: &Plan, exe: &str, pid: u32) -> bool {
+    plan.active
+        && pid != 0
+        && plan.video_pid == pid
+        && setup::DISCORD.iter().any(|d| exe.eq_ignore_ascii_case(d))
+        && category(exe, &plan.rules) == Some(1)
+}
+#[test]
+fn discord_video_respects_user_routes() {
+    let mut plan = Plan::default();
+    plan.active = true;
+    plan.rules.auto = true;
+    plan.video_pid = 9;
+    assert!(split_discord(&plan, "Discord.exe", 9));
+    assert!(!split_discord(&plan, "Discord.exe", 10));
+    assert!(!split_discord(&plan, "firefox.exe", 9));
+    plan.rules.overrides.insert("discord.exe".into(), 2);
+    assert!(!split_discord(&plan, "Discord.exe", 9));
+}
+#[test]
+fn discord_restart_prefers_live_session_for_each_client() {
+    for exe in setup::DISCORD {
+        let mut apps = Vec::new();
+        prefer_active_client(&mut apps, exe, 21);
+        prefer_active_client(&mut apps, &exe.to_uppercase(), 32);
+        assert_eq!(apps.len(), 1);
+        let mut plan = Plan::default();
+        plan.active = true;
+        plan.rules.auto = true;
+        plan.video_pid = 32;
+        assert!(split_discord(&plan, exe, apps[0].pid));
+        assert!(!split_discord(&plan, exe, 21));
+        plan.video_pid = 0;
+        assert!(!split_discord(&plan, exe, 32));
+        assert_eq!(category(exe, &plan.rules), Some(1));
+    }
 }
 pub fn launch() -> (Sender<Plan>, Receiver<Snapshot>, thread::JoinHandle<()>) {
     let (tx, rx) = channel::<Plan>();

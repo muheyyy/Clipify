@@ -6,26 +6,29 @@ use windows::{
     Win32::{Media::Audio::*, System::Com::*},
 };
 
-fn discord(pid: u32) -> bool {
+pub(super) fn discord(pid: u32) -> bool {
+    discord_exe(pid).is_some()
+}
+pub(super) fn discord_exe(pid: u32) -> Option<&'static str> {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     let mut buf = [0u16; 1024];
     let mut n = buf.len() as u32;
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return false;
+            return None;
         }
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
         CloseHandle(h);
         if ok == 0 {
-            return false;
+            return None;
         }
     }
     let path = String::from_utf16_lossy(&buf[..n as usize]);
     let exe = path.rsplit('\\').next().unwrap_or_default();
     super::setup::DISCORD
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(exe))
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(exe))
 }
 struct OwnedMute(ISimpleAudioVolume);
 impl Drop for OwnedMute {
@@ -38,7 +41,7 @@ impl Drop for OwnedMute {
     }
 }
 
-fn sessions(m: &IAudioSessionManager2) -> Result<Vec<(u32, IAudioSessionControl2)>> {
+pub(super) fn sessions(m: &IAudioSessionManager2) -> Result<Vec<(u32, IAudioSessionControl2)>> {
     unsafe {
         let list = m.GetSessionEnumerator()?;
         let mut active = Vec::new();
@@ -61,7 +64,7 @@ fn sessions(m: &IAudioSessionManager2) -> Result<Vec<(u32, IAudioSessionControl2
         Ok(active)
     }
 }
-fn manager(e: &IMMDeviceEnumerator, id: &str) -> Result<IAudioSessionManager2> {
+pub(super) fn manager(e: &IMMDeviceEnumerator, id: &str) -> Result<IAudioSessionManager2> {
     let name = HSTRING::from(id);
     unsafe {
         e.GetDevice(PCWSTR(name.as_ptr()))?
@@ -153,6 +156,13 @@ impl Guard {
 fn echo_guard_defaults_on() {
     let old: super::voice::Settings = serde_json::from_str(r#"{"gain":2}"#).unwrap();
     assert!(old.echo_guard);
+    assert!(old.discord_video);
+    let fresh = super::voice::Settings::default();
+    assert!(fresh.echo_guard && fresh.discord_video);
+    let saved: super::voice::Settings =
+        serde_json::from_str(r#"{"discord_video":false,"echo_guard":false,"gain":7}"#).unwrap();
+    assert!(!saved.discord_video && !saved.echo_guard);
+    assert_eq!(saved.gain, 7);
     assert!(!discord(std::process::id()));
     let off: super::voice::Settings = serde_json::from_str(r#"{"echo_guard":false}"#).unwrap();
     assert!(!off.echo_guard);
