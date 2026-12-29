@@ -214,3 +214,37 @@ fn exe_name_for_pid(pid: u32) -> Option<String> {
 pub fn foreground_exe() -> Option<String> {
     None
 }
+
+// Do not use the recent-game label for scaling. It deliberately survives an Alt+Tab.
+#[cfg(all(windows, not(feature = "headless-sim")))]
+#[derive(Default)]
+pub(crate) struct ValorantWindow {
+    identity: Option<(usize, u32, bool)>,
+}
+#[cfg(all(windows, not(feature = "headless-sim")))]
+impl ValorantWindow {
+    pub(crate) fn active_on(&mut self, display: usize) -> bool {
+        use windows::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() || display == 0 { return false; }
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+            if monitor.0 as usize != display { return false; }
+            let mut r = RECT::default();
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetWindowRect(hwnd, &mut r).is_err() || !GetMonitorInfoW(monitor, &mut info).as_bool()
+                || r.left > info.rcMonitor.left || r.top > info.rcMonitor.top
+                || r.right < info.rcMonitor.right || r.bottom < info.rcMonitor.bottom { return false; }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 { return false; }
+            if let Some((handle, previous, matched)) = self.identity {
+                if previous == pid && handle == hwnd.0 as usize { return matched; }
+            }
+            let Some(name) = exe_name_for_pid(pid) else { return false; };
+            let matched = name == "valorant-win64-shipping.exe";
+            self.identity = Some((hwnd.0 as usize, pid, matched));
+            matched
+        }
+    }
+}

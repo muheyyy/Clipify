@@ -13,7 +13,7 @@ mod watchdog;
 use art::Icon;
 mod drag;
 mod editor;
-mod foreground;
+use clipify_native::foreground;
 mod settings;
 mod shell;
 use base64::Engine;
@@ -212,7 +212,8 @@ enum Event {
     Recording(bool),
     Saved(String),
     Error(String),
-    Library(Vec<ClipMetadata>),
+    Library(PathBuf, Vec<ClipMetadata>),
+    Thumbnail(String, String, u64, Option<ColorImage>),
 }
 #[derive(Default)]
 struct Recovery {
@@ -606,6 +607,11 @@ struct App {
     poll: Instant,
     path: String,
     key: shell::Tray,
+    ctx: Context,
+    was_focused: bool,
+    thumbnails: SyncSender<(String, String, u64, f32)>,
+    pending_images: HashSet<String>,
+    failed_images: HashSet<String>,
     scanning: bool,
     again: bool,
     quit: bool,
@@ -747,13 +753,18 @@ fn main() -> eframe::Result {
                 prefer_duplication: guard.interrupted == 1 || watchdog::restarted(),
                 monitors,
                 tx,
-                events,
+                events: events.clone(),
                 rx,
                 stats: CaptureEngine::new().stats(),
                 notice: String::new(),
                 activity: String::new(),
                 poll: Instant::now(),
                 key,
+                ctx: cc.egui_ctx.clone(),
+                was_focused: true,
+                thumbnails: thumbnail_worker(cc.egui_ctx.clone(), events.clone()),
+                pending_images: Default::default(),
+                failed_images: Default::default(),
                 scanning: false,
                 again: false,
                 quit: false,
@@ -811,6 +822,25 @@ fn setup_fonts(ctx: &Context) {
 fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as _, (v >> 8) as _, v as _)
 }
+// Only decode visible cards. A small queue bounds stale work after scrolling.
+fn thumbnail_worker(ctx: Context, events: Sender<Event>) -> SyncSender<(String, String, u64, f32)> {
+    let (tx, rx) = sync_channel::<(String, String, u64, f32)>(2);
+    thread::spawn(move || {
+        for (path, id, size, duration) in rx {
+            let image = library::extract_thumbnail(std::path::Path::new(&path), (duration * 0.25).clamp(0.2, 8.0))
+                .ok()
+                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s.rsplit(',').next()?).ok())
+                .and_then(|b| image::load_from_memory(&b).ok())
+                .map(|png| {
+                    let img = png.to_rgba8();
+                    ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img)
+                });
+            if events.send(Event::Thumbnail(path, id, size, image)).is_err() { break; }
+            ctx.request_repaint();
+        }
+    });
+    tx
+}
 impl App {
     fn scan(&mut self) {
         if self.scanning {
@@ -820,15 +850,17 @@ impl App {
         self.scanning = true;
         let dir = self.p.cfg.output_dir.clone();
         let tx = self.events.clone();
+        let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let mut clips = library::scan_directory(&dir, true).unwrap_or_else(|e| {
+            let mut clips = library::scan_directory(&dir, false).unwrap_or_else(|e| {
                 let _ = tx.send(Event::Error(e.to_string()));
                 vec![]
             });
             for clip in clips.iter_mut().filter(|c| c.game.is_none()) {
                 clip.game = editor::load_game(&clip.path);
             }
-            let _ = tx.send(Event::Library(clips));
+            let _ = tx.send(Event::Library(dir, clips));
+            ctx.request_repaint();
         });
     }
     fn toggle(&mut self) {
@@ -1211,29 +1243,13 @@ impl App {
                             vec2(w, w * 0.5625 + 84.),
                         )) {
                             visible.insert(c.path.as_str());
-                            if !self.images.contains_key(&c.path) {
-                                if let Some(png) = c
-                                    .thumbnail
-                                    .as_ref()
-                                    .and_then(|s| s.split(',').next_back())
-                                    .and_then(|s| {
-                                        base64::engine::general_purpose::STANDARD.decode(s).ok()
-                                    })
-                                    .and_then(|b| image::load_from_memory(&b).ok())
-                                {
-                                    let img = png.to_rgba8();
-                                    self.images.insert(
-                                        c.path.clone(),
-                                        ui.ctx().load_texture(
-                                            &c.path,
-                                            ColorImage::from_rgba_unmultiplied(
-                                                [img.width() as _, img.height() as _],
-                                                &img,
-                                            ),
-                                            Default::default(),
-                                        ),
-                                    );
-                                }
+                            if !self.images.contains_key(&c.path)
+                                && !self.pending_images.contains(&c.path)
+                                && !self.failed_images.contains(&c.path)
+                                && self.pending_images.len() < 3
+                                && self.thumbnails.try_send((c.path.clone(), c.id.clone(), c.size_bytes, c.duration_seconds)).is_ok()
+                            {
+                                self.pending_images.insert(c.path.clone());
                             }
                         }
                         match gallery::card(
@@ -1303,6 +1319,9 @@ impl eframe::App for App {
                 shell::listen(false)
             }
         }
+        let focused = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        let mut refresh = focused && !self.was_focused;
+        self.was_focused = focused;
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Tray(action) => {
@@ -1315,6 +1334,7 @@ impl eframe::App for App {
                     if action == 2 {
                         self.settings = true;
                     }
+                    refresh = true;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -1378,19 +1398,33 @@ impl eframe::App for App {
                     }
                     self.scan();
                 }
-                Event::Library(v) => {
+                Event::Thumbnail(path, id, size, image) => {
+                    self.pending_images.remove(&path);
+                    if self.clips.iter().any(|c| c.path == path && c.id == id && c.size_bytes == size) {
+                        if let Some(img) = image {
+                            self.images.insert(path.clone(), ctx.load_texture(path, img, Default::default()));
+                        } else {
+                            self.failed_images.insert(path);
+                        }
+                    }
+                }
+                Event::Library(dir, v) => {
                     self.scanning = false;
-                    if self.again {
+                    if self.again || dir != self.p.cfg.output_dir {
                         self.again = false;
                         self.scan()
                     } else {
+                        self.failed_images.clear();
+                        self.images.retain(|p, _| {
+                            let old = self.clips.iter().find(|c| &c.path == p);
+                            v.iter().any(|c| &c.path == p && old.is_some_and(|o| o.id == c.id && o.size_bytes == c.size_bytes))
+                        });
                         self.clips = v;
-                        self.images
-                            .retain(|p, _| self.clips.iter().any(|c| &c.path == p));
                     }
                 }
             }
         }
+        if refresh && !self.scanning { self.scan(); }
         if self.poll.elapsed().as_secs() >= 2 {
             self.poll = Instant::now();
             let epoch = clipify_native::media::recorder::display_epoch();
@@ -1740,4 +1774,24 @@ fn mixed_folder_path() {
 fn folder_button() {
     let p: Pref = serde_json::from_slice(&fs::read(home().join("settings.json")).unwrap()).unwrap();
     open_folder(&p.cfg.output_dir).unwrap();
+}
+
+#[test]
+#[ignore = "Reads a local video library specified by CLIPIFY_TEST_LIBRARY"]
+fn staged_gallery_preview() {
+    let dir = PathBuf::from(std::env::var_os("CLIPIFY_TEST_LIBRARY").unwrap());
+    for pass in 1..=2 {
+        let start = Instant::now();
+        let list = library::scan_directory(&dir, false).unwrap();
+        assert!(list.iter().all(|c| c.thumbnail.is_none()));
+        let elapsed = start.elapsed();
+        let first = &list[0];
+        let (tx, rx) = channel();
+        let jobs = thumbnail_worker(Context::default(), tx);
+        jobs.send((first.path.clone(), first.id.clone(), first.size_bytes, first.duration_seconds)).unwrap();
+        let Event::Thumbnail(path, id, size, Some(image)) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("no thumbnail") };
+        assert_eq!((path,id,size),(first.path.clone(),first.id.clone(),first.size_bytes));
+        assert!(image.width()>0 && image.height()>0);
+        println!("Pass {pass}: {} metadata records in {elapsed:?}, first thumbnail at {:?}", list.len(), start.elapsed());
+    }
 }

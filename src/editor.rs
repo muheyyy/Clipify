@@ -191,6 +191,7 @@ pub fn picker(ui: &mut Ui, name: &str, map: &mut HashMap<String, usize>) {
 }
 #[derive(Default)]
 struct Clock {
+    peaks: [f32; 6],
     at: usize,
     playing: bool,
     gains: Vec<f32>,
@@ -210,14 +211,15 @@ impl Iterator for Mix {
         }
         let j = c.at;
         c.at += 1;
-        Some(
-            self.tracks
-                .iter()
-                .zip(&c.gains)
-                .map(|(track, g)| track.sample(j) as f32 * g / 32768.)
-                .sum::<f32>()
-                .clamp(-1., 1.),
-        )
+        let mut mixed = 0.;
+        for (i, track) in self.tracks.iter().take(c.gains.len()).enumerate() {
+            let sample = track.sample(j) as f32 * c.gains[i] / 32768.;
+            if let Some(peak) = c.peaks.get_mut(i) {
+                *peak = peak.max(sample.abs());
+            }
+            mixed += sample;
+        }
+        Some(mixed.clamp(-1., 1.))
     }
 }
 impl Source for Mix {
@@ -595,6 +597,7 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, p: &mut Pref) -> bool {
+        gallery::glow(ui);
         let de = p.de;
         let t = |a, b| if de { b } else { a };
         let dur = self.clip.duration_seconds.max(0.01);
@@ -748,6 +751,7 @@ impl Editor {
         self.last = now;
         let at = c.at as f32 / 96000.;
         let playing = c.playing;
+        let peaks = std::mem::take(&mut c.peaks);
         drop(c);
         if playing || self.loading || busy {
             ui.ctx()
@@ -936,18 +940,19 @@ impl Editor {
                             let i = row * 2 + column;
                             if i >= tracks { break; }
                             let tint = color(self.edit.icons[i]);
-                            let opacity = if self.solo == Some(i) { 1. } else { 0.55 };
-                            let _card = Frame::new()
-                                .fill(settings::surface(ui).lerp_to_gamma(tint,if self.solo==Some(i){0.13}else{0.045}))
-                                .stroke(Stroke::new(1_f32, tint.gamma_multiply(opacity)))
-                                .corner_radius(10)
-                                .inner_margin(Margin::symmetric(7, 0))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    self.track_row(ui, i, de);
-                                });
+                            let _card = gallery::channel_card(ui, tint, true, self.solo == Some(i), |ui| {
+                                self.track_row(ui, i, de);
+                            });
+                            // Read post-gain peaks from the existing preview, never from live inputs.
+                            let peak = peaks.get(i).copied().unwrap_or_default();
+                            let level = if playing { (1. + peak.log10() / 3.).clamp(0., 1.) } else { 0. };
+                            let rail = _card.rect.shrink2(vec2(12., 3.));
+                            if level > 0. {
+                                ui.painter().hline(rail.left()..=rail.left()+rail.width()*level,
+                                    rail.bottom(), Stroke::new(2_f32, tint));
+                            }
                             #[cfg(test)]
-                            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("track_bounds",i)), _card.response.rect));
+                            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("track_bounds",i)), _card.rect));
                         }
                     });
                 }

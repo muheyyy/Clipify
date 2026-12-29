@@ -1,5 +1,15 @@
 # Changelog
 
+## Clipify 3.5.6
+
+- **Mixer (experimental)** now sets Gaming as the Windows playback default and Chat as the communications default when routing is ready. This includes desktop sounds and notifications. The Windows microphone stays unchanged. To opt out, turn off **Use Gaming and Chat as Windows defaults** under **Mixer → Devices**. Pause routing or quit Mixer normally to restore previous available outputs.
+- **Discord** — Select Clipify (Chat) for voice output and Clipify (Microphone) for input. Keep Echo Guard and video relay on for shared playback. Existing app overrides are preserved.
+- **Audio** — Auto matches stereo, 5.1 and 7.1 headsets. Devices also has manual layout controls and local diagnostic reports.
+- **Mixer and editor** — Glossy color-coded controls and playback meters. The library refreshes on reopen and loads visible thumbnails first.
+- **VALORANT** — Settings → Quality → Stretch to screen automatically fills 16:9 for narrower fullscreen resolutions. Turn it off to keep the original aspect ratio. A capture resolution change can reset the replay buffer.
+
+**Updating from 3.5.5** — Save any replay you want to keep. Open Settings → System → Check for updates, then install and restart. For manual installation, quit Clipify and Mixer from the tray and run **Clipify-Setup-3.5.6-x64.exe**. If you already tested a 3.5.6 preview, use the manual installer to get this build.
+
 ## 3.5.5 — Live audio routing
 
 - Mixer now checks where Windows is actually playing audio. The channel list shows active sessions, and **Apps** distinguishes live playback from idle assignments.

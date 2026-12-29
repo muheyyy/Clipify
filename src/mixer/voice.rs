@@ -7,8 +7,10 @@ const N: usize = 480;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub(super) layout: super::layout::Layout,
     pub discord_video: bool,
     pub echo_guard: bool,
+    pub playback_defaults: bool,
     pub input: String,
     pub output: String,
     pub denoise: bool,
@@ -20,9 +22,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            layout: Default::default(),
             input: String::new(),
             output: String::new(),
             echo_guard: true,
+            playback_defaults: true,
             discord_video: true,
             denoise: true,
             gate: true,

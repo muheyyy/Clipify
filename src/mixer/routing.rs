@@ -34,6 +34,7 @@ pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
 }
 #[derive(Clone, Default, PartialEq)]
 pub struct Plan {
+    pub playback_defaults: bool,
     pub video_pid: u32,
     pub active: bool,
     pub rules: Rules,
@@ -475,14 +476,22 @@ pub fn launch() -> (Sender<Plan>, Receiver<Snapshot>, thread::JoinHandle<()>) {
         // Discover the new SAR endpoints before touching routes left by an interrupted host.
         let started = Instant::now();
         let mut activated = false;
+        let mut playback = policy::Playback::default();
         loop {
             activated |= p.active;
-            let snapshot = scan(
+            let mut snapshot = scan(
                 &p,
                 &mut j,
                 &mut health,
                 !activated && started.elapsed() < Duration::from_secs(15),
             );
+            let ready = p.active && p.playback_defaults && snapshot.available
+                && snapshot.mixer_ids[..3] == p.rules.outputs
+                && snapshot.mixer_ids[..3].iter().all(|id| !id.is_empty());
+            if let Err(message) = playback.update(ready.then_some(&p.rules.outputs)) {
+                if !snapshot.error.is_empty() { snapshot.error.push_str(" · "); }
+                snapshot.error.push_str(&message);
+            }
             if reply.send(snapshot).is_err() {
                 break;
             }
@@ -495,6 +504,7 @@ pub fn launch() -> (Sender<Plan>, Receiver<Snapshot>, thread::JoinHandle<()>) {
                 p = newer;
             }
         }
+        drop(playback);
         if !j.is_empty() {
             scan(&Plan::default(), &mut j, &mut health, false);
         }

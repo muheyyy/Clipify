@@ -2,12 +2,15 @@ use super::*;
 mod catalog;
 mod console;
 mod convert;
+mod diagnostics;
 mod echo;
 mod host;
 mod installer;
+mod layout;
 mod policy;
 mod routing;
 pub(super) mod setup;
+mod stereo;
 mod video;
 mod voice;
 use routing::{category, Plan, Rules, Snapshot};
@@ -151,7 +154,46 @@ fn write_json(path: &std::path::Path, data: &impl Serialize) -> Result<(), Strin
     .and_then(|_| fs::rename(tmp, path))
     .map_err(|e| e.to_string())
 }
+#[derive(Default)]
+struct Recovery {
+    next: Option<Instant>,
+    attempts: u8,
+    resume: bool,
+    missing_since: Option<Instant>,
+}
+impl Recovery {
+    fn schedule(&mut self, now: Instant, resume: bool) {
+        let delay = (2u64 << self.attempts.min(4)).min(30);
+        self.attempts = self.attempts.saturating_add(1);
+        self.next = Some(now + Duration::from_secs(delay));
+        self.resume = resume;
+        self.missing_since = None;
+    }
+    fn due(&self, now: Instant, matching: usize) -> bool {
+        matching == 1 && self.next.is_some_and(|t| now >= t)
+    }
+}
+#[test]
+fn reconnect_waits_for_selected_output() {
+    let t = Instant::now();
+    let mut r = Recovery::default();
+    assert!(!r.due(t, 1));
+    r.schedule(t, false);
+    assert!(!r.due(t, 1));
+    for n in [0, 2] {
+        assert!(!r.due(t + Duration::from_secs(60), n));
+    }
+    assert!(r.due(t + Duration::from_secs(2), 1));
+    assert!(!r.resume);
+    for _ in 0..50 {
+        r.schedule(t, true);
+    }
+    assert!(!r.due(t + Duration::from_secs(29), 1));
+    assert!(r.due(t + Duration::from_secs(30), 1) && r.resume);
+}
 struct Preview {
+    recovery: Recovery,
+    reports: diagnostics::Reports,
     appearance: AppearanceSync,
     tray: Option<(shell::Tray, Receiver<Event>)>,
     quit: bool,
@@ -202,6 +244,8 @@ impl Preview {
         }
         Self {
             panel: 0,
+            reports: Default::default(),
+            recovery: Default::default(),
             appearance: Default::default(),
             tray: None,
             quit: false,
@@ -217,6 +261,7 @@ impl Preview {
                 .unwrap_or_default(),
             worker: live.then(routing::launch),
             plan: Plan {
+                playback_defaults: false,
                 rules,
                 active: false,
                 video_pid: 0,
@@ -239,7 +284,7 @@ impl Preview {
                         .ok()
                         .and_then(|v| v.get(..3)?.try_into().ok())
                 })
-                .unwrap_or([75; 3])
+                .unwrap_or([100; 3])
                 .map(|n| n.min(100)),
             filter: String::new(),
 
@@ -294,6 +339,8 @@ fn action(ui: &mut Ui, s: &str) -> bool {
 }
 impl Preview {
     fn start_host(&mut self) {
+        self.recovery.next = None;
+        self.recovery.missing_since = None;
         self.ready = false;
         self.device_status.clear();
         self.resume_routes = true;
@@ -318,6 +365,7 @@ impl Preview {
         self.host = Some((c, rx, thread::spawn(move || host::run(out, ctl, tx))));
     }
     fn stop_host(&mut self) {
+        self.recovery = Recovery::default();
         self.ready = false;
         self.device_status.clear();
         self.voice.connected.store(false, Relaxed);
@@ -333,7 +381,11 @@ impl Preview {
     }
     fn refresh(&self) {
         if let Some((tx, ..)) = &self.worker {
-            let _ = tx.send(self.plan.clone());
+            let mut plan = self.plan.clone();
+            plan.playback_defaults = self.processing.playback_defaults && self.ready
+                && self.host.as_ref().is_some_and(|(c,_,_)|
+                    !c.stop.load(Relaxed) && c.ticks.load(Relaxed) > 0);
+            let _ = tx.send(plan);
         }
     }
     fn poll(&mut self) {
@@ -386,6 +438,23 @@ impl Preview {
                 self.refresh();
             }
         }
+        if self.host.is_none()
+            && !self.output.is_empty()
+            && self.snapshot.driver
+            && self.recovery.due(
+                Instant::now(),
+                self.snapshot
+                    .outputs
+                    .iter()
+                    .filter(|d| d.name == self.output)
+                    .count(),
+            )
+        {
+            let resume = self.recovery.resume;
+            diagnostics::event("Retrying selected headset".into());
+            self.start_host();
+            self.resume_routes = resume;
+        }
         if self.auto_open
             && self.host.is_none()
             && self.snapshot.driver
@@ -418,19 +487,29 @@ impl Preview {
             } else {
                 self.panel = 1;
                 self.message = "Select your headset.".into();
+                if !self.processing.output.is_empty() {
+                    self.output = self.processing.output.clone();
+                    self.recovery.schedule(Instant::now(), true);
+                    self.message = "Waiting for your saved headset…".into();
+                }
             }
         }
         if let Some((c, rx, h)) = &self.host {
             for text in rx.try_iter() {
+                diagnostics::event("Headset opened, waiting for virtual devices".into());
                 self.message = text;
                 self.ready = true;
                 self.waiting = true;
+                if !cfg!(test) {
+                    setup::signal_refresh();
+                }
                 self.refresh();
             }
             for (i, (g, v)) in c.gain.iter().zip(self.volumes).enumerate() {
                 g.store(if self.muted[i] { 0 } else { v }, Relaxed);
             }
             if h.is_finished() {
+                let resume = self.plan.active || self.resume_routes;
                 self.ready = false;
                 self.device_status.clear();
                 self.panel = 1;
@@ -445,11 +524,32 @@ impl Preview {
                 self.plan.rules.outputs = self.last.clone();
                 if self.switch_output {
                     self.switch_output = false;
+                    self.recovery = Recovery::default();
                     self.start_host();
+                    self.resume_routes = resume;
+                } else if !self.output.is_empty() && self.snapshot.driver {
+                    diagnostics::event(self.message.clone());
+                    self.recovery.schedule(Instant::now(), resume);
+                    self.message
+                        .push_str(" Retrying the selected headset automatically.");
                 }
                 self.refresh();
             } else if self.ready {
                 let absent = setup::missing(&self.snapshot.mixer_ids, 4);
+                if absent.is_empty() {
+                    if self.recovery.missing_since.take().is_some() || self.recovery.attempts > 0 {
+                        diagnostics::event("All four recording endpoints available".into());
+                    }
+                    self.recovery.attempts = 0;
+                } else if self.snapshot.available && !self.switch_output {
+                    let since = self.recovery.missing_since.get_or_insert_with(|| {
+                        diagnostics::event(format!("Missing {absent}"));
+                        Instant::now()
+                    });
+                    if since.elapsed() > Duration::from_secs(15) && !c.stop.swap(true, Relaxed) {
+                        diagnostics::event(format!("Restarting after loss of {absent}"));
+                    }
+                }
                 self.device_status = if absent.is_empty() {
                     String::new()
                 } else {
@@ -457,7 +557,9 @@ impl Preview {
                 };
                 let ids: [String; 3] = std::array::from_fn(|i| self.snapshot.mixer_ids[i].clone());
                 if self.waiting {
-                    self.message.clear();
+                    if self.recovery.attempts == 0 {
+                        self.message.clear();
+                    }
                 }
                 if ids.iter().all(|id| !id.is_empty())
                     && (self.waiting || self.plan.rules.outputs != ids)
@@ -469,6 +571,7 @@ impl Preview {
                     self.refresh();
                 }
                 if self.resume_routes
+                    && c.ticks.load(Relaxed) > 0
                     && absent.is_empty()
                     && self.snapshot.available
                     && self.voice.connected.load(Relaxed)
@@ -536,6 +639,10 @@ impl Preview {
                                 }
                             }
                         });
+                    if self.recovery.next.is_some() && ui.button("Cancel retry").clicked() {
+                        self.recovery = Recovery::default();
+                        self.message = "Automatic reconnect cancelled.".into();
+                    }
                     if self.host.is_none()
                         && self.output.is_empty()
                         && !self.plan.active
@@ -554,6 +661,31 @@ impl Preview {
                         self.start_host();
                     }
                 });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    use layout::Layout::*;
+                    ui.add_sized(
+                        [144., 32.],
+                        Label::new(RichText::new("Playback channels").strong()),
+                    );
+                    for choice in [Auto, Stereo, Surround51, Surround71] {
+                        ui.selectable_value(&mut self.processing.layout, choice, choice.label());
+                    }
+                    if let Some((c, ..)) = &self.host {
+                        let n = c.width.load(Relaxed) as usize;
+                        if n != 0 {
+                            note(
+                                ui,
+                                &format!(
+                                    "Mixer: {} · Headset: {} ch",
+                                    layout::name(n),
+                                    c.channels.load(Relaxed)
+                                ),
+                            );
+                        }
+                    }
+                });
+                note(ui,"Auto matches your headset. Changing channels reconnects Gaming, Chat and Media. Reselect Chat in Discord if needed.");
             }
             if !self.message.is_empty() {
                 ui.colored_label(readable(ui, rgb(ORANGE)), &self.message);
@@ -831,7 +963,9 @@ impl Preview {
                     .inner_margin(if look.compact { 14 } else { 22 }),
             )
             .show(ctx, |ui| {
+                gallery::glow(ui);
                 self.navigation(ui);
+                ui.add_space(6.);
                 if let Some(message) = self.relay_warning() {
                     ui.colored_label(readable(ui, rgb(ORANGE)), message);
                 }
@@ -871,12 +1005,12 @@ impl Preview {
                 self.message = e;
             }
         }
-        if prior_output != self.output
-            && self.host.is_some()
-            && self.processing.output != self.output
+        if self.host.is_some()
+            && ((prior_output != self.output && self.processing.output != self.output)
+                || before.layout != self.processing.layout)
         {
             self.switch_output = true;
-            self.message = "Switching headset…".into();
+            self.message = "Reconnecting audio…".into();
             if let Some((controls, ..)) = &self.host {
                 controls.stop.store(true, Relaxed);
             }
@@ -892,6 +1026,9 @@ impl Preview {
                     self.resume_routes = true;
                 }
             }
+        }
+        if before.playback_defaults != self.processing.playback_defaults {
+            self.refresh();
         }
         if self.processing != before {
             *self.voice.settings.lock() = self.processing.clone();
@@ -989,4 +1126,35 @@ pub fn preview() -> eframe::Result {
             Ok(Box::new(MixerWindow::new(app)))
         }),
     )
+}
+
+#[test]
+fn disconnected_host_schedules_only_its_previous_route() {
+    for active in [true, false] {
+        let mut app = Preview::new(false);
+        app.snapshot.driver = true;
+        app.output = "Offline headset".into();
+        app.plan.active = active;
+        app.resume_routes = false;
+        let (_tx, rx) = channel();
+        let h = thread::spawn(|| Err("simulated device invalidation 0x88890004".into()));
+        while !h.is_finished() {
+            thread::yield_now();
+        }
+        app.host = Some((Arc::new(host::Controls::default()), rx, h));
+        app.poll();
+        assert_eq!(app.recovery.resume, active);
+        assert!(app.recovery.next.is_some() && !app.plan.active);
+        app.recovery.next = Some(Instant::now());
+        app.snapshot.outputs.push(AudioDevice {
+            id: "unrelated".into(),
+            kind: "render".into(),
+            name: "Other speaker".into(),
+            is_default: true,
+        });
+        app.poll();
+        assert!(app.host.is_none());
+        app.stop_host();
+        assert!(app.recovery.next.is_none());
+    }
 }

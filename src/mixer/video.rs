@@ -44,16 +44,19 @@ impl Feed {
             q.extend(samples);
         }
     }
-    fn pull(&self, out: &mut [f32]) {
+    fn pull(&self, out: &mut [f32], width: usize) {
         self.callbacks.fetch_add(1, Relaxed);
         out.fill(0.);
         if let Some(mut q) = self.queue.try_lock() {
             if !self.playing.load(Acquire) {
                 return;
             }
-            let n = out.len().min(q.len());
-            for (dst, s) in out.iter_mut().zip(q.drain(..n)) {
-                *dst = s;
+            for frame in out.chunks_exact_mut(width) {
+                if q.len() < 2 {
+                    break;
+                }
+                frame[0] = q.pop_front().unwrap();
+                frame[1] = q.pop_front().unwrap();
             }
         }
     }
@@ -121,10 +124,12 @@ fn stream(name: &str, ctl: &Arc<Controls>) -> Result<cpal::Stream, String> {
         return Err("Ambiguous Media".into());
     }
     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
-    if (cfg.channels(), cfg.sample_rate().0, cfg.sample_format())
-        != (2, 48000, cpal::SampleFormat::F32)
+    let width = cfg.channels() as usize;
+    if !matches!(width, 2 | 6 | 8)
+        || cfg.sample_rate().0 != 48000
+        || cfg.sample_format() != cpal::SampleFormat::F32
     {
-        return Err("Media must be 48 kHz stereo".into());
+        return Err("Media must be 48 kHz stereo, 5.1 or 7.1".into());
     }
     let audio = ctl.clone();
     let err = ctl.clone();
@@ -132,7 +137,7 @@ fn stream(name: &str, ctl: &Arc<Controls>) -> Result<cpal::Stream, String> {
     let s = dev
         .build_output_stream(
             &cfg.into(),
-            move |out: &mut [f32], _| audio.video.pull(out),
+            move |out: &mut [f32], _| audio.video.pull(out, width),
             move |_| err.video.failed.store(true, Release),
             None,
         )
@@ -274,12 +279,12 @@ fn video_queue_bounded_and_cleared_on_call_loss() {
     }
     assert!(f.queue.lock().len() <= 4800);
     let mut out = [0.; 10];
-    f.pull(&mut out);
+    f.pull(&mut out, 2);
     assert_eq!(out, [0.5; 10]);
     f.permit(false);
     f.push(&[1.; 10]);
     f.permit(true);
-    f.pull(&mut out);
+    f.pull(&mut out, 2);
     assert_eq!(out, [0.; 10]);
 }
 
@@ -300,4 +305,20 @@ fn discord_requires_confirmed_chat_and_recovers_after_restart() {
     assert_eq!(check(5200, 13, 13), (13, false));
     assert_eq!(check(5900, 13, 13), (13, true));
     assert_eq!(check(6000, 13, 0), (13, false));
+}
+
+#[test]
+fn stereo_relay_front_only_without_losing_frames() {
+    for width in [6, 8] {
+        let f = Feed::default();
+        f.permit(true);
+        f.push(&[0.1, 0.2, 0.3, 0.4]);
+        let mut data = vec![1.; width * 2];
+        f.pull(&mut data, width);
+        assert_eq!(&data[..2], &[0.1, 0.2]);
+        assert_eq!(&data[width..width + 2], &[0.3, 0.4]);
+        for frame in data.chunks_exact(width) {
+            assert!(frame[2..].iter().all(|v| *v == 0.));
+        }
+    }
 }

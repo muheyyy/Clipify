@@ -103,20 +103,25 @@ fn fader(ui: &mut Ui, value: &mut i32, min: i32, max: i32, level: f32, col: Colo
         *value = min + (((y - at.y) / h).clamp(0., 1.) * (max - min) as f32).round() as i32;
     }
     if response.double_clicked() {
-        *value = if min == 0 { 75 } else { 0 };
+        *value = if min == 0 { 100 } else { 0 };
     }
+    response.on_hover_text(if min == 0 {
+        "Double-click for 100% (original level)"
+    } else {
+        "Double-click for 0 dB"
+    });
     let p = ui.painter();
-    for k in 0..=10 {
-        let cy = y - h * k as f32 / 10.;
+    for k in 0..=4 {
+        let cy = y - h * k as f32 / 4.;
         p.line_segment(
             [pos2(x - 30., cy), pos2(x - 21., cy)],
             Stroke::new(1_f32, themes::volume_rail(themes::current(ui))),
         );
-        if k % 2 == 0 {
+        {
             p.text(
                 pos2(x - 36., cy),
                 Align2::RIGHT_CENTER,
-                format!("{}", min + (max - min) * k / 10),
+                format!("{}", min + (max - min) * k / 4),
                 FontId::proportional(11.),
                 settings::muted(ui),
             );
@@ -149,17 +154,17 @@ fn fader(ui: &mut Ui, value: &mut i32, min: i32, max: i32, level: f32, col: Colo
         );
     }
     let center = pos2(x, top);
-    p.rect_filled(
-        Rect::from_center_size(center, vec2(33., 24.)),
-        6,
-        ui.visuals().strong_text_color(),
-    );
-    p.rect_filled(
-        Rect::from_center_size(center, vec2(23., 3.)),
-        1,
-        settings::surface(ui).lerp_to_gamma(themes::volume_rail(themes::current(ui)), 0.36),
-    );
-    response.on_hover_text("Drag to adjust · Double-click to reset");
+    let knob = Rect::from_center_size(center, vec2(44., 24.));
+    p.rect_filled(knob.translate(vec2(0., 3.)).expand(1.), 7, Color32::from_black_alpha(65));
+    p.rect_filled(knob, 7, rgb(0xb1bbcf));
+    p.rect_filled(knob.shrink(1.), 6, rgb(0xe3e8f4));
+    for n in 0..10 {
+        let cy = top - 10. + n as f32;
+        let width = if n < 2 { 17. } else { 20. };
+        p.hline(x-width..=x+width,cy,Stroke::new(1_f32,Color32::WHITE.lerp_to_gamma(rgb(0xb2bed3),n as f32/10.)));
+        p.hline(x-width..=x+width,2.*top-cy,Stroke::new(1_f32,rgb(0x9ca9be).lerp_to_gamma(rgb(0xe3e8f4),n as f32/10.)));
+    }
+    p.hline(x-21. ..=x+21., top, Stroke::new(1.5_f32, rgb(0x647189)));
 }
 pub(super) fn meter_level(peak: u32, previous: f32) -> f32 {
     (1. + (peak as f32 / 10000.).log10() / 3.)
@@ -214,7 +219,9 @@ impl Preview {
                     .size(12.)
                     .color(readable(ui, tint(3))),
             );
-            ui.add_space(16.);
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
             for (i, title) in ["Mixer", "Devices", "Apps"].iter().enumerate() {
                 let selected = self.panel == i;
                 let (r, response) = ui.allocate_exact_size(vec2(112., 38.), Sense::click());
@@ -296,26 +303,14 @@ impl Preview {
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.plan.active {
-                    if ui
-                        .button("Stop routing")
-                        .on_hover_text(
-                            "Restore previous app outputs. Reopen closed apps to restore them.",
-                        )
-                        .clicked()
-                    {
-                        self.plan.active = false;
-                        self.resume_routes = false;
-                    }
-                } else if self.host.is_some()
-                    && self.ready
-                    && !self.resume_routes
-                    && self.snapshot.available
-                    && self.device_status.is_empty()
-                {
-                    if action(ui, "Resume routing") {
-                        self.plan.active = true;
-                    }
+                let enabled = self.plan.active || (self.host.is_some() && self.ready
+                    && !self.resume_routes && self.snapshot.available && self.device_status.is_empty());
+                let mut active = self.plan.active;
+                ui.add_enabled_ui(enabled, |ui| settings::switch(ui, &mut active))
+                    .response.on_hover_text("Toggle automatic app routing. Turning it off restores previous app outputs.");
+                if active != self.plan.active {
+                    self.plan.active = active;
+                    self.resume_routes = false;
                 }
                 let (status, color) = if self.plan.active {
                     ("Routing on", tint(2))
@@ -361,6 +356,7 @@ impl Preview {
             }
             2 => self.apps(ui),
             _ => {
+                self.audio_reports(ui);
                 self.driver(ui);
                 if self.snapshot.driver {
                     self.mic_page(ui);
@@ -411,45 +407,59 @@ impl Preview {
         }
     }
     fn strips(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            note(ui, "Output");
-            if ui
-                .button(&self.output)
-                .on_hover_text("Change headset")
-                .clicked()
-            {
-                self.panel = 1;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Manage apps").clicked() {
-                    self.filter.clear();
-                    self.panel = 2;
+        let format = self
+            .host
+            .as_ref()
+            .map(|(c, ..)| (c.rate.load(Relaxed), c.channels.load(Relaxed)));
+        let accent = ui.visuals().selection.bg_fill;
+        gallery::channel_card(ui, accent, true, false, |ui| {
+            ui.columns(2, |cols| {
+                for (idx, (title, name)) in [("Output", &self.output), ("Input", &self.processing.input)].into_iter().enumerate() {
+                    let col = &mut cols[idx];
+                    let (r, action) = col.allocate_exact_size(vec2(col.available_width(), 60.), Sense::click());
+                    if action.clicked() { self.panel = 1; }
+                    let ink = if action.hovered() { readable(col,accent) } else { settings::muted(col) };
+                    let pos = r.left_center()+vec2(23.,0.);
+                    let p = col.painter();
+                    p.rect_filled(Rect::from_center_size(pos,Vec2::splat(35.)),10,ink.gamma_multiply(0.10));
+                    settings::symbol(col, if idx==0 {3} else {9}, pos, ink);
+                    let text = p.with_clip_rect(r.shrink2(vec2(32.,0.)));
+                    text.text(pos+vec2(30.,-10.),Align2::LEFT_CENTER,title,FontId::proportional(12.),ink);
+                    text.text(pos+vec2(30.,9.),Align2::LEFT_CENTER,if name.is_empty() {"Select device"} else {name.as_str()},FontId::new(14.,heading_family()),col.visuals().strong_text_color());
+                    let tip=r.right_center()-vec2(17.,0.);
+                    p.add(Shape::line(vec![tip-vec2(4.,2.),tip+vec2(0.,2.),tip+vec2(4.,-2.)],Stroke::new(1.5_f32,ink)));
+                    action.on_hover_text(format!("{name} · Devices"));
                 }
             });
         });
+        ui.add_space(8.);
+        if let Some((rate, ch)) = format {
+            if rate > 0 && ch > 0 && (ch == 1 || rate < 32000) {
+                ui.colored_label(readable(ui,rgb(ORANGE)), "Limited headset format. For clearer voices, select a stereo output at 44.1 or 48 kHz in Devices or Windows Sound.");
+            }
+        }
         ui.add_space(6.);
         ui.columns(4, |cols| {
             for (i, column) in cols.iter_mut().enumerate() {
                 let color = readable(column, tint(i));
-                card(column, |ui| {
-                    ui.set_min_height(452.);
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
-                    ui.painter().rect_filled(r, 2, color);
-                    ui.vertical_centered(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(
-                                ((ui.available_width() - if i == 3 { 158. } else { 115. }) * 0.5)
-                                    .max(0.),
-                            );
-                            editor::icon(ui, i);
-                            ui.label(
-                                RichText::new(LABELS[i])
-                                    .family(heading_family())
-                                    .size(19.)
-                                    .color(color),
-                            );
+                gallery::channel_card(column, color, false, false, |ui| {
+                    ui.set_min_height(410.);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        Frame::new().fill(color.gamma_multiply(0.14)).corner_radius(10).inner_margin(4).show(ui, |ui| { editor::icon(ui, i); });
+                        ui.label(RichText::new(LABELS[i]).family(heading_family()).size(16.));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let muted = if i == 3 { self.voice.mute.load(Relaxed) } else { self.muted[i] };
+                            if settings::tool(ui, if i==3 {9} else {3}, muted, if muted {"Unmute"} else {"Mute"}) {
+                                if i == 3 {
+                                    self.voice.mute.store(!muted, Relaxed);
+                                    self.voice.test.store(0, Relaxed);
+                                } else { self.muted[i] = !muted; }
+                            }
                         });
+                    });
+                    ui.add_space(9.);
+                    ui.vertical_centered(|ui| {
                         let mut gain = if i == 3 {
                             self.processing.gain
                         } else {
@@ -461,7 +471,7 @@ impl Preview {
                             } else {
                                 format!("{gain}%")
                             })
-                            .size(16.),
+                            .family(heading_family()).size(26.),
                         );
                         let (min, max) = if i == 3 { (-20, 20) } else { (0, 100) };
                         fader(ui, &mut gain, min, max, self.levels[i], color);
@@ -469,30 +479,6 @@ impl Preview {
                             self.processing.gain = gain;
                         } else {
                             self.volumes[i] = gain as u32;
-                        }
-                        let muted = if i == 3 {
-                            self.voice.mute.load(Relaxed)
-                        } else {
-                            self.muted[i]
-                        };
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 32.],
-                                Button::new(if muted { "Unmute" } else { "Mute" }).fill(if muted {
-                                    settings::surface(ui).lerp_to_gamma(rgb(0xef435c), 0.35)
-                                } else {
-                                    settings::surface(ui)
-                                        .lerp_to_gamma(ui.visuals().text_color(), 0.10)
-                                }),
-                            )
-                            .clicked()
-                        {
-                            if i == 3 {
-                                self.voice.mute.store(!muted, Relaxed);
-                                self.voice.test.store(0, Relaxed);
-                            } else {
-                                self.muted[i] = !muted;
-                            }
                         }
                     });
                     ui.separator();
@@ -505,15 +491,13 @@ impl Preview {
                                 "Check microphone"
                             },
                         );
-                        ui.add(Label::new(&self.processing.input).truncate())
-                            .on_hover_text(&self.processing.input);
-                        if ui.button("Effects & test").clicked() {
+                        if ui.add_sized([ui.available_width(),32.], Button::new("Effects & test")).clicked() {
                             self.panel = 1;
                         }
                     } else {
                         let mut count = 0;
                         for a in &self.snapshot.apps {
-                            if category(&a.exe, &self.plan.rules) != Some(i) {
+                            if !self.plan.active && category(&a.exe, &self.plan.rules) != Some(i) {
                                 continue;
                             }
                             if self.plan.active
@@ -522,7 +506,7 @@ impl Preview {
                                 continue;
                             }
                             if count == 0 {
-                                note(ui, "Apps");
+                                note(ui, "Active apps");
                             }
                             count += 1;
                             let tex = self
@@ -539,7 +523,7 @@ impl Preview {
                                     .map(|p| p.0)
                                     .unwrap_or_else(|| a.exe.trim_end_matches(".exe"));
                                 if ui
-                                    .add(Button::new(title).truncate())
+                                    .add_sized([ui.available_width(),32.],Button::new(title).truncate())
                                     .on_hover_text(
                                         self.snapshot
                                             .status
@@ -560,6 +544,17 @@ impl Preview {
                     }
                 });
             }
+        });
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            let guard = self.processing.echo_guard;
+            ui.colored_label(if guard {readable(ui,tint(2))} else {settings::muted(ui)}, if guard {"Discord Echo Guard on"} else {"Discord Echo Guard off"});
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((rate,ch)) = format.filter(|(r,c)| *r>0 && *c>0) {
+                    let layout = match ch {2=>"Stereo".to_owned(),6=>"5.1".to_owned(),8=>"7.1".to_owned(),_=>format!("{ch} ch")};
+                    note(ui, &format!("{} kHz · {layout}", rate as f32/1000.));
+                }
+            });
         });
     }
 
@@ -690,6 +685,11 @@ impl Preview {
     }
     fn echo_guard(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
+            ui.checkbox(&mut self.processing.playback_defaults, "Use Gaming and Chat as Windows defaults");
+            note(ui, "Gaming receives default audio, including notifications. Chat receives calls. Your Windows microphone stays unchanged.");
+            note(ui, "Turn this off or quit Mixer to restore previous outputs. Apps with their own device selected may bypass Mixer.");
+        });
+        card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.processing.echo_guard, "Discord Echo Guard");
                 note(
@@ -780,6 +780,7 @@ fn mixer_layout_fits_minimum_width() {
                         .show(ctx, |ui| {
                             let width = ui.available_width();
                             app.navigation(ui);
+                            app.audio_reports(ui);
                             if page == 0 {
                                 app.strips(ui)
                             } else {

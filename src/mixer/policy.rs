@@ -142,19 +142,7 @@ impl Defaults {
             if !devices.iter().any(|d| &d.id == old) {
                 return Err("Previous playback device disconnected".into());
             }
-            let clsid = windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-            let policy: DefaultPolicy =
-                unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) }.map_err(|e| e.to_string())?;
-            let endpoint = windows::core::HSTRING::from(old.as_str());
-            unsafe {
-                (policy.vtable().set)(
-                    policy.as_raw(),
-                    windows::core::PCWSTR(endpoint.as_ptr()),
-                    (r % 3) as i32,
-                )
-            }
-            .ok()
-            .map_err(|e| e.to_string())?;
+            set_default(old, (r % 3) as i32)?;
         }
         Ok(())
     }
@@ -195,6 +183,9 @@ fn slot_does_not_depend_on_label() {
     }
     assert_eq!(parse_slot("render", "ClipifyMixer3"), None);
     assert_eq!(parse_slot("capture", "ClipifyMixer5"), None);
+}
+pub fn playback_slot(id: &str) -> Option<usize> {
+    parse_slot("render", &endpoint_key("render", id)?).filter(|i| *i < 3)
 }
 pub fn mixer_slot(d: &super::AudioDevice) -> Option<usize> {
     parse_slot(&d.kind, &endpoint_key(&d.kind, &d.id)?)
@@ -292,4 +283,104 @@ pub fn repair_names(devices: &[super::AudioDevice]) -> windows::core::Result<()>
 fn migrate_mixer_names() {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED).unwrap() };
     upgrade_names().unwrap();
+}
+
+fn set_default(id: &str, role: i32) -> Result<(), String> {
+    let clsid = windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    let policy: DefaultPolicy =
+        unsafe { CoCreateInstance(&clsid, None, CLSCTX_ALL) }.map_err(|e| e.to_string())?;
+    let endpoint = HSTRING::from(id);
+    unsafe {
+        (policy.vtable().set)(policy.as_raw(), windows::core::PCWSTR(endpoint.as_ptr()), role)
+    }.ok().map_err(|e| e.to_string())
+}
+
+// Only owns playback roles changed by this Mixer session. Never reassert
+// over a manual selection while a session is active.
+#[derive(Default)]
+pub(super) struct Playback {
+    applied: Option<[String; 3]>,
+    previous: [Option<String>; 3],
+}
+
+impl Playback {
+    pub fn update(&mut self, outputs: Option<&[String; 3]>) -> Result<(),String> {
+        let target = outputs.map(|ids| [ids[0].clone(), ids[0].clone(), ids[1].clone()]);
+        if self.applied == target { return Ok(()); }
+        let defaults = Defaults::capture()?;
+        self.change(target, |r| Defaults::id(&defaults.enumerator, r),
+            |r, id| set_default(id, r as i32))
+    }
+
+    fn change(&mut self, target: Option<[String;3]>, read: impl Fn(usize)->Option<String>,
+              set: impl Fn(usize, &str)->Result<(),String>) -> Result<(),String> {
+        if self.applied == target { return Ok(()); }
+        if self.applied.is_some() {
+            self.restore_owned(&read, &set)?;
+        }
+        let Some(ids) = target else {return Ok(())};
+        let original: [Option<String>;3] = std::array::from_fn(&read);
+        if original.iter().any(Option::is_none) {
+            return Err("Waiting for Windows playback defaults".into());
+        }
+        self.applied = Some(ids.clone());
+        for r in 0..3 {
+            if original[r].as_ref() == Some(&ids[r]) { continue; }
+            self.previous[r] = original[r].clone();
+            if let Err(e) = set(r,&ids[r]) {
+                self.restore_owned(&read, &set)?;
+                return Err(format!("Windows playback defaults unavailable: {e}"));
+            }
+        }
+        if (0..3).any(|r| read(r).as_ref()!=Some(&ids[r])) {
+            self.restore_owned(&read, &set)?;
+            return Err("Windows did not keep Gaming and Chat defaults. Retrying…".into());
+        }
+        super::diagnostics::event("Windows playback defaults verified: Gaming / Gaming / Chat".into());
+        Ok(())
+    }
+
+    fn restore_owned(&mut self, read: &impl Fn(usize)->Option<String>,
+                     set: &impl Fn(usize,&str)->Result<(),String>) -> Result<(), String> {
+        let Some(ids) = &self.applied else {return Ok(())};
+        let mut failed = false;
+        for (r, prior) in self.previous.iter_mut().enumerate() {
+            let Some(id) = prior.as_ref() else {continue};
+            if read(r).as_ref() == Some(&ids[r]) && set(r,id).is_err() {
+                failed = true;
+                continue;
+            }
+            *prior = None;
+        }
+        if failed { return Err("Could not restore a previous Windows output. Check Sound settings.".into()); }
+        self.applied = None;
+        Ok(())
+    }
+}
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Err(e) = self.update(None) { super::diagnostics::event(e); }
+    }
+}
+
+#[test]
+fn playback_ownership_and_rollback() {
+    use std::cell::RefCell;
+    let initial = ["speaker".to_string(),"headset".to_string(),"calls".to_string()];
+    let desired = ["gaming".to_string(),"gaming".to_string(),"chat".to_string()];
+    let current = RefCell::new(initial.clone());
+    let read = |r:usize| Some(current.borrow()[r].clone());
+    let write = |r:usize,id:&str| {current.borrow_mut()[r]=id.to_owned(); Ok(())};
+    let mut lease = Playback::default();
+    assert!(lease.change(Some(desired.clone()),read,|r,id| {
+        if r==2 {Err("rejected".into())} else {write(r,id)}
+    }).is_err());
+    assert_eq!(*current.borrow(),initial);
+    lease.change(Some(desired.clone()),read,write).unwrap();
+    assert_eq!(*current.borrow(),desired);
+    write(1,"manual").unwrap();
+    lease.change(Some(desired),read,write).unwrap();
+    assert_eq!(current.borrow()[1],"manual");
+    lease.change(None,read,write).unwrap();
+    assert_eq!(*current.borrow(),["speaker","manual","calls"]);
 }

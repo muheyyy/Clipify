@@ -127,6 +127,8 @@ impl Codec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecorderConfig {
+    #[serde(default = "stretch_default")]
+    pub valorant_stretch: bool,
     pub buffer_seconds: u32,
     pub target_fps: u32,
     /// 0 = native monitor resolution.
@@ -150,9 +152,52 @@ pub struct RecorderConfig {
     pub output_subfolder: Option<String>,
 }
 
+fn stretch_default() -> bool { true }
+
+fn stretch_candidate(enabled: bool, width: u32, height: u32) -> bool {
+    // Ignore portrait displays and rounding noise at nominal 16:9.
+    enabled && width >= height && (width as u64 + 2) * 9 < height as u64 * 16
+}
+
+fn target_size((w, h): (u32, u32), (width, height): (u32, u32), stretch: bool) -> (u32, u32) {
+    if stretch {
+        let y = if height == 0 { h } else { height };
+        return (((y as u64 * 16 + 9) / 18 * 2) as u32, y & !1);
+    }
+    let (x, y) = match (width, height) {
+        (0, 0) => (w, h),
+        (0, y) if y < h => ((w as u64 * y as u64 / h as u64) as u32, y),
+        (0, _) => (w, h),
+        (x, 0) => (x, h),
+        size => size,
+    };
+    (x & !1, y & !1)
+}
+
+#[test]
+fn valorant_stretch_sizes_and_settings() {
+    assert!(stretch_candidate(true, 2134, 1440));
+    assert!(!stretch_candidate(false, 2134, 1440));
+    assert!(!stretch_candidate(true, 2560, 1440));
+    assert!(!stretch_candidate(true, 3440, 1440));
+    assert!(!stretch_candidate(true, 1080, 1920));
+    assert_eq!(target_size((2134,1440),(0,1080),true),(1920,1080));
+    assert_eq!(target_size((2134,1440),(0,1080),false),(1600,1080));
+    assert_eq!(target_size((2134,1440),(0,0),true),(2560,1440));
+    assert_eq!(target_size((1280,960),(0,1080),true),(1920,1080));
+    assert_eq!(target_size((1280,960),(0,1080),false),(1280,960));
+    assert_eq!(target_size((1280,960),(0,720),true),(1280,720));
+    let mut value = serde_json::to_value(RecorderConfig::default()).unwrap();
+    value.as_object_mut().unwrap().remove("valorant_stretch");
+    assert!(serde_json::from_value::<RecorderConfig>(value.clone()).unwrap().valorant_stretch);
+    value["valorant_stretch"] = false.into();
+    assert!(!serde_json::from_value::<RecorderConfig>(value).unwrap().valorant_stretch);
+}
+
 impl Default for RecorderConfig {
     fn default() -> Self {
         Self {
+            valorant_stretch: stretch_default(),
             buffer_seconds: 60,
             target_fps: 60,
             width: 0,
@@ -1232,6 +1277,7 @@ mod win {
         pub adapter_name: String,
         pub vram_mb: u64,
         pub luid: u64,
+        monitor: usize,
         pub src_width: u32,
         pub src_height: u32,
     }
@@ -1378,6 +1424,7 @@ mod win {
             let _ = adapter; // adapter kept alive through `device`
 
             Ok(Self {
+                monitor: output.GetDesc().map_err(hr)?.Monitor.0 as usize,
                 src_width,
                 src_height,
                 device,
@@ -1506,6 +1553,21 @@ mod win {
             }
         }
 
+        // A temporary Alt+Tab must not split an MP4 or throw away the replay.
+        // Keep the 16:9 encoder and fit non-game frames inside it, without distortion.
+        fn game_viewport(&self, src: (u32, u32), stretch: bool) {
+            use windows::Win32::Foundation::RECT;
+            let (w,h) = self.size();
+            let fit = ((src.0 as u64 * h as u64 / src.1 as u64) as u32 & !1).min(w);
+            let left = if stretch { 0 } else { (w-fit)/2 & !1 };
+            let right = if stretch { w } else { left+fit };
+            let rect = RECT {left:left as i32,top:0,right:right as i32,bottom:h as i32};
+            unsafe {
+                self.vcontext.VideoProcessorSetOutputBackgroundColor(&self.processor, false, &D3D11_VIDEO_COLOR::default());
+                self.vcontext.VideoProcessorSetStreamDestRect(&self.processor, 0, TRUE, Some(&rect));
+            }
+        }
+
         /// One `VideoProcessorBlt` = colour convert + scale + (optional) crop.
         pub fn output(&self) -> &ID3D11Texture2D { &self.nv12[self.current] }
 
@@ -1588,6 +1650,56 @@ mod win {
             let error = hr(e);
             log::warn!("encoder {name}: {error}");
             error
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a hardware D3D11 video processor, no desktop capture"]
+    fn valorant_stretch_gpu() {
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)).unwrap();
+            let device = device.unwrap();
+            let context = context.unwrap();
+            let mut converter = ColorConverter::new(&device,&context,2134,1440,1920,1080,60).unwrap();
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width:2134,Height:1440,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_B8G8R8A8_UNORM,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                SampleDesc: DXGI_SAMPLE_DESC{Count:1,Quality:0}, ..Default::default()
+            };
+            // White edge stripes, gray center. Cropping would remove the stripes.
+            let mut pixels = vec![128u8;2134*1440*4];
+            for row in pixels.chunks_exact_mut(2134*4) {
+                row[..80*4].fill(255);
+                row[(2134-80)*4..].fill(255);
+            }
+            let mut src = None;
+            device.CreateTexture2D(&desc, Some(&D3D11_SUBRESOURCE_DATA {
+                pSysMem:pixels.as_ptr().cast(),SysMemPitch:2134*4,SysMemSlicePitch:0
+            }),Some(&mut src)).unwrap();
+            let src = src.unwrap();
+            let mut staging = None;
+            device.CreateTexture2D(&D3D11_TEXTURE2D_DESC {
+                Width:1920,Height:1080,Format:DXGI_FORMAT_NV12,BindFlags:0,
+                Usage:D3D11_USAGE_STAGING,CPUAccessFlags:D3D11_CPU_ACCESS_READ.0 as u32,..desc
+            },None,Some(&mut staging)).unwrap();
+            let staging = staging.unwrap();
+            for active in [true,false,true] {
+                converter.game_viewport((2134,1440),active);
+                converter.convert(&src).unwrap();
+                context.CopyResource(&staging,converter.output());
+                let mut data = D3D11_MAPPED_SUBRESOURCE::default();
+                context.Map(&staging,0,D3D11_MAP_READ,0,Some(&mut data)).unwrap();
+                let row = std::slice::from_raw_parts(data.pData.cast::<u8>().add(540*data.RowPitch as usize),1920);
+                let samples = [row[20],row[180],row[960],row[1740],row[1900]];
+                context.Unmap(&staging,0);
+                println!("stretch={active} luma={samples:?}");
+                assert!((90..170).contains(&samples[2]));
+                if active { assert!(samples[0]>200 && samples[4]>200); }
+                else { assert!(samples[0]<32 && samples[4]<32 && samples[1]>200 && samples[3]>200); }
+            }
         }
     }
 
@@ -2483,6 +2595,7 @@ mod win {
         let mut fallback_level = 0u32;
 
         let mut duplicate = cfg.prefer_duplication;
+        let mut game = crate::foreground::ValorantWindow::default();
         let mut epoch = display_epoch();
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
             if epoch != display_epoch() {
@@ -2504,24 +2617,19 @@ mod win {
                 }
             };
 
-            // height-only => keep the monitor's aspect ratio; never upscale.
+            // Only a narrow fullscreen VALORANT source can request a wider canvas.
             let fallback_height = match fallback_level {
                 0 => cfg.height,
                 1 => 720,
                 _ => 480,
             };
             let fallback_width = if fallback_level == 0 { cfg.width } else { 0 };
-            let (dst_w, dst_h) = match (fallback_width, fallback_height) {
-                (0, 0) => (gfx.src_width, gfx.src_height),
-                (0, h) if h < gfx.src_height => (
-                    ((gfx.src_width as u64 * h as u64) / gfx.src_height as u64) as u32,
-                    h,
-                ),
-                (0, _) => (gfx.src_width, gfx.src_height),
-                (w, 0) => (w, gfx.src_height),
-                (w, h) => (w, h),
-            };
-            let (dst_w, dst_h) = (dst_w & !1, dst_h & !1);
+            let source = (gfx.src_width, gfx.src_height);
+            let candidate = stretch_candidate(cfg.valorant_stretch,source.0,source.1);
+            let wide_canvas = candidate && game.active_on(gfx.monitor);
+            let mut stretched = wide_canvas;
+            let (dst_w, dst_h) = target_size(source,(fallback_width,fallback_height),wide_canvas);
+            if wide_canvas { log::info!("VALORANT stretch to screen active: {}x{} -> {dst_w}x{dst_h}", source.0,source.1); }
 
             log::info!("creating video processor {}x{} -> {dst_w}x{dst_h}",gfx.src_width,gfx.src_height);
             let mut converter = match ColorConverter::new(
@@ -2541,6 +2649,9 @@ mod win {
                     continue 'outer;
                 }
             };
+
+            if wide_canvas { converter.game_viewport(source, true); }
+            let mut check_game = Instant::now();
 
             let mut encoder = match HardwareEncoder::create(
                 &gfx.device,
@@ -2614,6 +2725,20 @@ mod win {
                 if epoch != display_epoch() {
                     shared.begin_rebuild("Windows display configuration changed");
                     continue 'outer;
+                }
+                if candidate && check_game.elapsed() >= Duration::from_millis(250) {
+                    check_game = Instant::now();
+                    let active = game.active_on(gfx.monitor);
+                    if active && !wide_canvas {
+                        // A game can take focus after the resolution-change notification.
+                        shared.begin_rebuild("VALORANT entered fullscreen, switching to 16:9");
+                        continue 'outer;
+                    }
+                    if stretched != active {
+                        converter.game_viewport(source, active);
+                        stretched = active;
+                        log::info!("VALORANT stretch to screen active={active}");
+                    }
                 }
                 // A static desktop still emits repeated frames. Intentional
                 // privacy pauses must never be treated as a stalled encoder.

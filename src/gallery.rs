@@ -124,6 +124,47 @@ pub fn glow(ui: &Ui) {
     }
     ui.painter().add(Shape::mesh(mesh));
 }
+// Reserve the background before laying out controls so the sheen follows
+// the measured card size without intercepting clicks or covering text.
+pub fn channel_card(ui: &mut Ui, tint: Color32, compact: bool, selected: bool,
+                    body: impl FnOnce(&mut Ui)) -> Response {
+    let radius = if compact { 10 } else { 18 };
+    let base = settings::surface(ui);
+    let bg = ui.painter().add(Shape::Noop);
+    let card = Frame::new()
+        .corner_radius(radius)
+        .inner_margin(if compact { Margin::symmetric(7, 0) } else { Margin::same(16) })
+        .stroke(Stroke::new(1.0_f32, base.lerp_to_gamma(tint, if selected { 0.94 } else if compact { 0.48 } else { 0.33 })))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        }).response;
+    let r = card.rect.shrink(0.5);
+    let mut mesh = Mesh::default();
+    let rad = (radius as f32).min(r.height()*0.5);
+    let peak = if selected { 0.32 } else if compact { 0.18 } else { 0.23 };
+    for j in 0..=24 {
+        let t = j as f32 / 24.;
+        let y = (1. - (t*std::f32::consts::PI).cos()) / 2.;
+        let dy = (rad - y.min(1.-y)*r.height()).max(0.);
+        let inset = rad - (rad*rad-dy*dy).max(0.).sqrt();
+        for x in [0_f32,1.] {
+            let shine = (1.-y).powi(4)*(1.-x*0.8);
+            let fill = base.lerp_to_gamma(tint,0.018 + peak*shine)
+                .lerp_to_gamma(Color32::WHITE,0.045*(1.-y).powi(3));
+            mesh.colored_vertex(pos2(r.left()+inset+x*(r.width()-2.*inset),r.top()+r.height()*y),fill);
+        }
+        if j>0 {
+            let i=j*2;
+            mesh.add_triangle(i-2,i-1,i);
+            mesh.add_triangle(i-1,i+1,i);
+        }
+    }
+    ui.painter().set(bg, Shape::mesh(mesh));
+    ui.painter().hline(r.left()+rad..=r.right()-rad,r.top()+1.,Stroke::new(1_f32,Color32::from_white_alpha(30)));
+    card
+}
+
 pub fn glass(ui: &Ui, r: Rect, radius: u8, hover: bool, fill: Option<Color32>) {
     let dark = ui.visuals().dark_mode;
     let base = fill.unwrap_or_else(|| {

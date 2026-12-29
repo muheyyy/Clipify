@@ -173,7 +173,7 @@ pub fn tool(ui: &mut Ui, i: usize, active: bool, tip: &str) -> bool {
     }
     b.on_hover_text(tip).clicked()
 }
-fn switch(ui: &mut Ui, v: &mut bool) {
+pub(super) fn switch(ui: &mut Ui, v: &mut bool) {
     let (r, b) = ui.allocate_exact_size(vec2(40., 22.), Sense::click());
     if b.clicked() {
         *v = !*v
@@ -384,7 +384,7 @@ impl App {
                         [
                             "English Deutsch",
                             "monitor buffer replay start duration länge sound preview notification volume ton lautstärke vorschau",
-                            "resolution bitrate codec fps bildrate auflösung voreinstellung",
+                            "resolution bitrate codec fps bildrate auflösung voreinstellung stretch to screen valorant strecken bildschirm",
                             "mic sonar mix mikrofon audio mixer install installieren",
                             "shortcut keys speichern",
                             "folder path ordner spiel",
@@ -520,7 +520,8 @@ row(ui,if preset(c)==4{t("Quality preset · Custom","Voreinstellung · Eigene")}
 let names=if de{["Niedrig","Mittel","Hoch","Ultra"]}else{["Low","Medium","High","Ultra"]};
 let old=preset(c);let new=choices(ui,&names,old);if new!=old{apply(c,new)}});});
 caption(ui,"Video");group(ui,|ui|{
-row(ui,t("Resolution","Auflösung"),t("Only scales down, never up.","Nur verkleinern, nie vergrößern."),210.,|ui|{let v=[0,720,1080];let i=choices(ui,&["Native","720p","1080p"],v.iter().position(|&n|n==c.height).unwrap_or(3));if i<3{c.height=v[i]};});
+row(ui,t("Resolution","Auflösung"),t("Maximum height except when stretching VALORANT.","Maximale Höhe, außer bei gestrecktem VALORANT."),210.,|ui|{let v=[0,720,1080];let i=choices(ui,&["Native","720p","1080p"],v.iter().position(|&n|n==c.height).unwrap_or(3));if i<3{c.height=v[i]};});
+row(ui,t("Stretch to screen","Auf Bildschirm strecken"),t("VALORANT only. Fill 16:9 when playing fullscreen at a narrower resolution.","Nur VALORANT. Schmalere Vollbildauflösungen auf 16:9 strecken."),44.,|ui|switch(ui,&mut c.valorant_stretch));
 row(ui,t("Frame rate","Bildrate"),t("Frames recorded per second.","Aufgenommene Bilder pro Sekunde."),216.,|ui|{let v=[30,60,120];let i=choices(ui,&["30 fps","60 fps","120 fps"],v.iter().position(|&n|n==c.target_fps).unwrap_or(4));if i<3{c.target_fps=v[i]};});
 row(ui,"Bitrate",t("Higher quality uses more storage.","Mehr Qualität benötigt mehr Speicher."),264.,|ui|{
 let mut rate=c.bitrate_kbps/1000;if ui.add(Slider::new(&mut rate,2..=80).show_value(false)).changed(){c.bitrate_kbps=rate*1000;}ui.label(format!("{rate} Mbit/s"));});

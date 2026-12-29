@@ -635,9 +635,10 @@ mod imp {
             2 => out.extend_from_slice(src),
             n => {
                 for f in src.chunks_exact(n as usize) {
-                    let c = f.get(2).copied().unwrap_or(0.0) * 0.707;
-                    out.push((f[0] + c + f.get(4).copied().unwrap_or(0.0) * 0.707).clamp(-1.0, 1.0));
-                    out.push((f[1] + c + f.get(5).copied().unwrap_or(0.0) * 0.707).clamp(-1.0, 1.0));
+                    let c = f.get(2).copied().unwrap_or(0.0) * 0.707
+                        + if matches!(n,6|8){f[3]*0.5}else{0.};
+                    out.push((f[0] + c + (f.get(4).copied().unwrap_or_default()+f.get(6).copied().unwrap_or_default()) * 0.707).clamp(-1.0, 1.0));
+                    out.push((f[1] + c + (f.get(5).copied().unwrap_or_default()+f.get(7).copied().unwrap_or_default()) * 0.707).clamp(-1.0, 1.0));
                 }
             }
         }

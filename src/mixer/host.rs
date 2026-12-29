@@ -124,18 +124,33 @@ fn request<I, O>(
 pub struct Controls {
     pub video: super::video::Feed,
     pub voice: Arc<super::voice::Voice>,
+    pub stereo: AtomicBool,
+    pub width: AtomicU32,
+    pub ticks: AtomicU32,
+    pub rate: AtomicU32,
+    pub channels: AtomicU32,
     pub gain: [AtomicU32; 3],
     pub peak: [AtomicU32; 3],
     pub stop: AtomicBool,
 }
 type Notice = (u32, OwnedHandle);
 type Events = Arc<parking_lot::Mutex<[Option<Notice>; 5]>>;
+impl Controls {
+    fn fault(&self, reason: String) {
+        if !self.stop.swap(true, AcqRel) {
+            super::diagnostics::event(reason);
+        }
+    }
+}
 fn notify(file: Arc<File>, ctl: Arc<Controls>, events: Events) {
     while !ctl.stop.load(Acquire) {
         let mut items = [[0u64; 2]; 16];
-        let Ok(bytes) = request(&file, 0x0022c00c, &(), &mut items, &ctl.stop) else {
-            ctl.stop.store(true, Release);
-            break;
+        let bytes = match request(&file, 0x0022c00c, &(), &mut items, &ctl.stop) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                ctl.fault(format!("SAR notifications stopped: {e}"));
+                break;
+            }
         };
         for [handle, data] in items.into_iter().take(bytes as usize / 16) {
             if handle == 0 || handle == u64::MAX {
@@ -156,11 +171,13 @@ struct Mixer {
     base: usize,
     events: Events,
     ctl: Arc<Controls>,
-    block: [f32; PERIOD * 2],
+    width: usize,
+    block: [f32; PERIOD * 8],
     cursor: usize,
+    headroom: f32,
 }
 fn valid_range(off: usize, len: usize, pos: usize, ch: usize) -> bool {
-    matches!(ch, 1 | 2)
+    matches!(ch, 1 | 2 | 6 | 8)
         && off % 65536 == 0
         && off + len <= AREA as usize
         && len >= PERIOD * ch * 2
@@ -196,15 +213,72 @@ fn separate_program_and_private_monitor() {
     assert_eq!(bus.program, 0.625);
     assert_eq!(bus.headphones(), 0.875);
 }
+// Look ahead within the existing 5 ms block. Link both channels and
+// leave ordinary playback untouched. Never apply this to the recorded tracks.
+fn protect_output(data: &mut [f32], gain: &mut f32, width: usize) {
+    let frames = data.len() / width;
+    let mut floor = *gain;
+    let mut slope = (1. - *gain) * 0.05 / frames as f32;
+    for (i, pair) in data.chunks_exact(width).enumerate() {
+        let peak = pair.iter().fold(0f32, |a, x| a.max(x.abs()));
+        if peak > 1. {
+            floor = floor.min(1. / peak);
+            slope = slope.min((1. / peak - *gain) / (i + 1) as f32);
+        }
+    }
+    if slope == 0. && *gain == 1. {
+        return;
+    }
+    if slope > 0. && *gain > 0.99999 {
+        *gain = 1.;
+        return;
+    }
+    let start = *gain;
+    for (i, pair) in data.chunks_exact_mut(width).enumerate() {
+        let peak = pair.iter().fold(0f32, |a, x| a.max(x.abs()));
+        let target = (start + slope * (i + 1) as f32).max(floor);
+        *gain = target.min(1. / peak.max(1.));
+        for v in pair {
+            *v *= *gain;
+        }
+    }
+}
+#[test]
+fn clean_playback_and_linked_overload() {
+    let mut gain = 1.;
+    let mut clean = [0.6, -0.5, 0.98, 0.2];
+    let original = clean;
+    protect_output(&mut clean, &mut gain, 2);
+    assert_eq!(clean, original);
+    let mut loud = [2., -1., 0.4, -0.2, 3., -1.5];
+    protect_output(&mut loud, &mut gain, 2);
+    for p in loud.chunks_exact(2) {
+        assert!(p[0] <= 1. && p[0] > 0.);
+        assert_eq!(p[0], -2. * p[1]);
+    }
+    for _ in 0..300 {
+        protect_output(&mut [0.2, 0.1], &mut gain, 2);
+    }
+    assert!(gain > 0.999);
+}
 impl Mixer {
     fn refill(&mut self) {
         self.block.fill(0.);
-        let mut buses = [Bus::default(); PERIOD * 2];
+        let mut buses = [Bus::default(); PERIOD * 8];
+        let width = self.width;
         self.cursor = 0;
         let v = &self.ctl.voice;
         let mut mic = [0f32; PERIOD];
         if self.enabled.load(Acquire) {
-            self.preview.pull(v, &mut mic, &mut self.block);
+            let mut preview = [0.; PERIOD * 2];
+            self.preview.pull(v, &mut mic, &mut preview);
+            for (dst, src) in self
+                .block
+                .chunks_exact_mut(width)
+                .zip(preview.chunks_exact(2))
+            {
+                dst[..2].copy_from_slice(src);
+            }
         }
         for i in 0..5 {
             // The Arc<File> keeps the driver's shared section alive throughout the callback.
@@ -220,14 +294,14 @@ impl Mixer {
             let len = reg(4).load(Relaxed) as usize;
             let count = reg(5).load(Relaxed);
             let ch = reg(6).load(Relaxed) as usize;
-            if !valid_range(off, len, pos, ch) {
+            if !valid_range(off, len, pos, ch) || (i >= 3 && ch > 2) {
                 continue;
             }
-            let mut samples = [0f32; PERIOD * 2];
+            let mut samples = [0f32; PERIOD * 8];
             let mut peak = 0f32;
             for frame in 0..PERIOD {
-                for side in 0..2 {
-                    let p = self.base + off + (pos + 2 * (frame * ch + side.min(ch - 1))) % len;
+                for side in 0..ch {
+                    let p = self.base + off + (pos + 2 * (frame * ch + side)) % len;
                     if i == 3 {
                         let x = mic[frame];
                         unsafe {
@@ -242,7 +316,7 @@ impl Mixer {
                         continue;
                     }
                     let v = unsafe { std::ptr::read_volatile(p as *const i16) } as f32 / 32768.;
-                    samples[frame * 2 + side] = v;
+                    samples[frame * ch + side] = v;
                     peak = peak.max(v.abs());
                 }
             }
@@ -264,22 +338,41 @@ impl Mixer {
                 continue;
             }
             if i == 4 {
-                self.ctl.video.push(&samples);
+                if ch == 1 {
+                    for k in (0..PERIOD).rev() {
+                        let v = samples[k];
+                        samples[2 * k] = v;
+                        samples[2 * k + 1] = v;
+                    }
+                }
+                self.ctl.video.push(&samples[..PERIOD * 2]);
                 continue;
             }
             self.ctl.peak[i].fetch_max((peak * 10000.) as u32, Relaxed);
             let gain = self.ctl.gain[i].load(Relaxed) as f32 / 100.;
-            for (bus, v) in buses.iter_mut().zip(samples) {
-                bus.add(i, v * gain)
+            for (dst, src) in buses
+                .chunks_exact_mut(width)
+                .zip(samples[..PERIOD * ch].chunks_exact(ch))
+            {
+                if ch == width {
+                    for (bus, &v) in dst.iter_mut().zip(src) {
+                        bus.add(i, v * gain);
+                    }
+                } else {
+                    for (bus, v) in dst.iter_mut().zip(super::layout::map(src, width)) {
+                        bus.add(i, v * gain);
+                    }
+                }
             }
         }
-        for (out, bus) in self.block.iter_mut().zip(buses) {
+        for (out, bus) in self.block[..PERIOD * width].iter_mut().zip(buses) {
             *out += bus.headphones();
         }
+        protect_output(&mut self.block[..PERIOD * width], &mut self.headroom, width);
     }
     fn render(&mut self, buf: &mut [f32]) {
         for sample in buf {
-            if self.cursor == self.block.len() {
+            if self.cursor == PERIOD * self.width {
                 self.refill()
             }
             *sample = self.block[self.cursor].clamp(-1., 1.);
@@ -302,6 +395,29 @@ pub fn run(
         }
     }
     let _apartment = Apartment;
+    // Closing a SAR handle starts asynchronous Windows endpoint removal.
+    // Wait until the old devices have disappeared before reusing their slots.
+    let mut cleared = 0;
+    for _ in 0..40 {
+        if ctl.stop.load(Acquire) {
+            return Ok(());
+        }
+        if super::list_audio_devices()
+            .iter()
+            .any(|d| super::policy::mixer_slot(d).is_some())
+        {
+            cleared = 0;
+        } else {
+            cleared += 1;
+            if cleared >= 3 {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if cleared < 3 {
+        return Err("Waiting for previous Mixer devices to close.".into());
+    }
     let defaults = super::policy::Defaults::capture()?;
     let mut devices = cpal::default_host()
         .output_devices()
@@ -314,8 +430,17 @@ pub fn run(
         return Err("Select a uniquely named physical device".into());
     }
     let config = dev.default_output_config().map_err(|e| e.to_string())?;
+    let width = ctl.voice.settings.lock().layout.width(config.channels());
+    ctl.width.store(width as u32, Release);
+    super::diagnostics::event(format!(
+        "Requested {} channels for Gaming, Chat and Media. Headset: {} channels",
+        width,
+        config.channels()
+    ));
     let mut converter = super::convert::Output::new(&config)?;
     let format = config.sample_format();
+    ctl.rate.store(config.sample_rate().0, Relaxed);
+    ctl.channels.store(config.channels().into(), Relaxed);
     let file = Arc::new(
         OpenOptions::new()
             .read(true)
@@ -350,7 +475,7 @@ pub fn run(
         let ep = Endpoint {
             kind: if i == 3 { 1 } else { 2 },
             index: i as u32,
-            channels: 2,
+            channels: if i < 3 { width as u32 } else { 2 },
             // Preserve the microphone's original Windows identity while compacting SAR indices.
             id: wide(&format!("ClipifyMixer{}", super::policy::ENDPOINT_IDS[i])),
             name: wide(&format!("⭐ Clipify {label}")),
@@ -362,44 +487,83 @@ pub fn run(
     }
     let events = Events::default();
     let enabled = Arc::new(AtomicBool::new(false));
-    let mut mixer = Mixer {
+    let make_mixer = || Mixer {
         preview: Default::default(),
         enabled: enabled.clone(),
         _file: file.clone(),
         base: layout[0] as usize,
         events: events.clone(),
         ctl: ctl.clone(),
-        block: [0.; PERIOD * 2],
-        cursor: PERIOD * 2,
+        width,
+        block: [0.; PERIOD * 8],
+        headroom: 1.,
+        cursor: PERIOD * width,
     };
-    let fault = ctl.clone();
-    let stream = dev
-        .build_output_stream_raw(
-            &config.config(),
-            format,
-            move |buf, _| {
-                if format == cpal::SampleFormat::F32
-                    && config.channels() == 2
-                    && config.sample_rate().0 == 48000
-                {
-                    mixer.render(buf.as_slice_mut::<f32>().unwrap());
-                    return;
+    let stereo = if width == 2 && config.channels() > 2 {
+        let id = super::list_audio_devices()
+            .into_iter()
+            .find(|d| d.kind == "render" && d.name == output)
+            .map(|d| d.id);
+        id.and_then(|id| {
+            let mut mixer = make_mixer();
+            let fault = ctl.clone();
+            match super::stereo::open(
+                id,
+                move |buf| {
+                    mixer.ctl.ticks.fetch_add(1, Relaxed);
+                    mixer.render(buf)
+                },
+                move |e| fault.fault(format!("Stereo output lost: {e}")),
+            ) {
+                Ok(stream) => {
+                    ctl.stereo.store(true, Release);
+                    super::diagnostics::event("Windows shared stereo active".into());
+                    Some(stream)
                 }
-                super::convert::dispatch!(
-                    format,
-                    T,
-                    converter.render(buf.as_slice_mut::<T>().unwrap(), || {
-                        let mut frame = [0.; 2];
-                        mixer.render(&mut frame);
-                        frame
-                    })
-                )
-            },
-            move |_| fault.stop.store(true, Release),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-    stream.play().map_err(|e| e.to_string())?;
+                Err(e) => {
+                    super::diagnostics::event(format!("Stereo declined, using front L/R: {e}"));
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
+    let stream = if stereo.is_none() {
+        let mut mixer = make_mixer();
+        let fault = ctl.clone();
+        let stream = dev
+            .build_output_stream_raw(
+                &config.config(),
+                format,
+                move |buf, _| {
+                    mixer.ctl.ticks.fetch_add(1, Relaxed);
+                    if format == cpal::SampleFormat::F32
+                        && config.channels() as usize == width
+                        && config.sample_rate().0 == 48000
+                    {
+                        mixer.render(buf.as_slice_mut::<f32>().unwrap());
+                        return;
+                    }
+                    super::convert::dispatch!(
+                        format,
+                        T,
+                        converter.render_layout(buf.as_slice_mut::<T>().unwrap(), width, || {
+                            let mut frame = [0.; 8];
+                            mixer.render(&mut frame[..width]);
+                            frame
+                        })
+                    )
+                },
+                move |e| fault.fault(format!("Headset stream lost: {e}")),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Some(stream)
+    } else {
+        None
+    };
     for _ in 0..5 {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if ctl.stop.load(Acquire) {
@@ -422,11 +586,21 @@ pub fn run(
     let mut last = None;
     let mut input = None;
     let mut retry = std::time::Instant::now();
+    let mut heartbeat = std::time::Instant::now();
+    let mut ticks = ctl.ticks.load(Relaxed);
     let mut guard = super::echo::Guard::default();
     let mut relay = super::video::Relay::default();
     let mut check = std::time::Instant::now();
     while !ctl.stop.load(Acquire) {
         let v = &ctl.voice;
+        let progress = ctl.ticks.load(Relaxed);
+        if progress != ticks {
+            ticks = progress;
+            heartbeat = std::time::Instant::now();
+        } else if heartbeat.elapsed() > std::time::Duration::from_secs(5) {
+            ctl.fault("Headset callbacks stalled for 5 seconds".into());
+            break;
+        }
         if std::time::Instant::now() >= check {
             let enabled = v.settings.lock().echo_guard;
             let state = match guard.update(&output, enabled) {
@@ -468,6 +642,7 @@ pub fn run(
     ctl.voice.connected.store(false, Relaxed);
     ctl.voice.test.store(0, Relaxed);
     drop(stream);
+    drop(stereo);
     let _ = worker.join();
     Ok(())
 }
@@ -598,7 +773,9 @@ fn microphone_isolated_from_playback() {
         base,
         events: Default::default(),
         ctl: ctl.clone(),
-        block: [0.; PERIOD * 2],
+        width: 2,
+        block: [0.; PERIOD * 8],
+        headroom: 1.,
         cursor: 0,
     };
     for k in 0..3 {
@@ -875,7 +1052,9 @@ fn check_channel_meter(channel: usize) {
         base: memory.as_mut_ptr() as usize,
         events: Default::default(),
         ctl: ctl.clone(),
-        block: [0.; PERIOD * 2],
+        width: 2,
+        block: [0.; PERIOD * 8],
+        headroom: 1.,
         cursor: 0,
     };
     m.refill();
@@ -893,5 +1072,199 @@ fn check_channel_meter(channel: usize) {
         for (frame, x) in m.block.iter().zip(data.iter()) {
             assert!((*frame - *x * 0.75).abs() < 0.0001);
         }
+    }
+}
+
+#[test]
+#[ignore = "Plays low-level multitone on live headset and Chat, measures loopback levels only"]
+fn live_fidelity() {
+    const HZ: [usize; 8] = [170, 370, 970, 2110, 4090, 7390, 11930, 15970];
+    const N: usize = 4800;
+    let devices = super::list_audio_devices();
+    let ids = super::setup::slots(&devices);
+    let chat = devices.iter().find(|d| d.id == ids[1]).unwrap();
+    let get = |name: &str| {
+        cpal::default_host()
+            .output_devices()
+            .unwrap()
+            .find(|d| d.name().unwrap_or_default() == name)
+            .unwrap()
+    };
+    let phones = get(&std::env::var("MIXER_TEST_DEVICE").unwrap());
+    let channel = get(&chat.name);
+    let cfg = |d: &cpal::Device| {
+        let c = d.default_output_config().unwrap();
+        println!(
+            "{} {:?} {} Hz {}ch",
+            d.name().unwrap(),
+            c.sample_format(),
+            c.sample_rate().0,
+            c.channels()
+        );
+        assert_eq!((c.sample_rate().0, c.channels()), (48000, 2));
+        c.config()
+    };
+    let output = cfg(&phones);
+    let table: Vec<_> = (0..N)
+        .map(|i| HZ.map(|f| (std::f64::consts::TAU * (f * i) as f64 / N as f64).sin_cos()))
+        .collect();
+    let wave: Vec<_> = table
+        .iter()
+        .map(|row| row.iter().map(|x| x.0).sum::<f64>() as f32 * 0.004)
+        .collect();
+    let measure = |d: &cpal::Device| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let mut power = [(0f64, 0f64); 8];
+        let mut index = 0;
+        let refs = table.clone();
+        let tap = phones
+            .build_input_stream(
+                &output,
+                move |data: &[f32], _| {
+                    for pair in data.chunks_exact(2) {
+                        for (p, r) in power.iter_mut().zip(refs[index]) {
+                            p.0 += pair[0] as f64 * r.0;
+                            p.1 += pair[0] as f64 * r.1;
+                        }
+                        index += 1;
+                        if index == N {
+                            let _ = tx.try_send(power.map(|(x, y)| x.hypot(y) * 2. / N as f64));
+                            power.fill((0., 0.));
+                            index = 0;
+                        }
+                    }
+                },
+                |e| println!("{e}"),
+                None,
+            )
+            .unwrap();
+        let samples = wave.clone();
+        let mut i = 0;
+        let play = d
+            .build_output_stream(
+                &cfg(d),
+                move |data: &mut [f32], _| {
+                    for frame in data.chunks_exact_mut(2) {
+                        frame.fill(samples[i]);
+                        i = (i + 1) % N;
+                    }
+                },
+                |e| println!("{e}"),
+                None,
+            )
+            .unwrap();
+        tap.play().unwrap();
+        play.play().unwrap();
+        let rows: Vec<_> = (0..18)
+            .map(|_| rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap())
+            .skip(4)
+            .collect();
+        drop(play);
+        drop(tap);
+        let levels: [f64; 8] = std::array::from_fn(|k| {
+            let mut v: Vec<_> = rows.iter().map(|r| r[k]).collect();
+            v.sort_by(f64::total_cmp);
+            v[7]
+        });
+        println!("Median amplitudes {levels:.6?}");
+        levels
+    };
+    let a = measure(&phones);
+    let b = measure(&channel);
+    let delta: [f64; 8] = std::array::from_fn(|k| 20. * (b[k] / a[k]).log10());
+    println!("Hz {HZ:?} Chat minus direct dB {delta:.3?}");
+    assert!(a.iter().chain(&b).all(|x| *x > 0.0001));
+    assert!(delta.iter().all(|d| (d - delta[2]).abs() < 0.5));
+}
+
+#[test]
+#[ignore = "Requires exclusive SAR host ownership"]
+fn live_layouts() {
+    use super::layout::Layout;
+    use std::{thread::sleep, time::Duration};
+    assert!(std::env::var("CLIPIFY_TEST_LAYOUTS").is_ok());
+    let name = std::env::var("MIXER_TEST_DEVICE").unwrap();
+    let mutex: Vec<u16> = "Local\\ClipifyMixerPreview\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(null(), 0, mutex.as_ptr()) };
+    assert!(!handle.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS);
+    let _hold = unsafe { OwnedHandle::from_raw_handle(handle) };
+    for mode in [Layout::Surround51, Layout::Surround71] {
+        if std::env::var("CLIPIFY_TEST_LAYOUTS").as_deref() == Ok("8") && mode == Layout::Surround51
+        {
+            continue;
+        }
+        let width = mode.width(2);
+        let ctl = Arc::new(Controls::default());
+        ctl.voice.settings.lock().layout = mode;
+        ctl.voice.settings.lock().echo_guard = false;
+        for g in &ctl.gain {
+            g.store(100, Relaxed);
+        }
+        let c = ctl.clone();
+        let out = name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || run(out, c, tx));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rx.recv_timeout(Duration::from_secs(18)).unwrap();
+            sleep(Duration::from_secs(3));
+            super::policy::upgrade_names().unwrap();
+            sleep(Duration::from_secs(1));
+            let devices = super::list_audio_devices();
+            let ids = super::setup::slots(&devices);
+            for d in &devices {
+                if let Some(i) = super::policy::mixer_slot(d) {
+                    println!("Slot {i}: {} {}", d.name, d.id);
+                }
+            }
+            for (i, id) in ids[..3].iter().enumerate() {
+                let d = devices.iter().find(|d| d.id == *id).unwrap();
+                assert_eq!(
+                    devices
+                        .iter()
+                        .filter(|v| v.kind == "render" && v.name == d.name)
+                        .count(),
+                    1
+                );
+                let dev = cpal::default_host()
+                    .output_devices()
+                    .unwrap()
+                    .find(|v| v.name().ok().as_ref() == Some(&d.name))
+                    .unwrap();
+                let config = dev.default_output_config().unwrap();
+                println!(
+                    "{}: {} ch, {} Hz",
+                    d.name,
+                    config.channels(),
+                    config.sample_rate().0
+                );
+                assert_eq!(config.channels() as usize, width);
+                let mut tick = 0;
+                let stream = dev
+                    .build_output_stream(
+                        &config.into(),
+                        move |data: &mut [f32], _| {
+                            for frame in data.chunks_exact_mut(width) {
+                                frame.fill(0.);
+                                frame[width - 1] =
+                                    (tick as f32 * std::f32::consts::TAU / 48.).sin() * 0.008;
+                                tick = (tick + 1) % 48;
+                            }
+                        },
+                        |e| println!("{e}"),
+                        None,
+                    )
+                    .unwrap();
+                ctl.peak[i].store(0, Relaxed);
+                stream.play().unwrap();
+                sleep(Duration::from_millis(450));
+                let peak = ctl.peak[i].load(Relaxed);
+                println!("last channel meter {peak}");
+                assert!(peak > 40);
+            }
+        }));
+        ctl.stop.store(true, Release);
+        worker.join().unwrap().unwrap();
+        result.unwrap();
+        sleep(Duration::from_millis(1200));
     }
 }

@@ -6,11 +6,14 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.5 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.5/Clipify-Setup-3.5.5-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.5) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.6 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.6/Clipify-Setup-3.5.6-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.6) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.5** · [Clipify Mixer](#clipify-mixer) checks live Windows audio sessions, retries stale routes and shows where an app is playing.
+**New in 3.5.6** · [Clipify Mixer](#clipify-mixer) can route default playback through Gaming and calls through Chat. The editor shows track levels as you play a clip, and the library loads visible thumbnails in the background.
+
+**VALORANT** · Under **Settings → Quality → Stretch to screen**, narrower fullscreen gameplay fills a 16:9 recording. This is on by default for VALORANT only. Turn it off to keep the original proportions. Changing capture resolution can reset the replay buffer.
+
 
 ## Save your first clip
 
@@ -31,6 +34,10 @@ Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**.
 2. Open **Apps** to change a channel or use **Add app** for a custom executable.
 3. Check **Gaming**, **Chat**, **Media** and **Microphone** under **Audio Tracks**. Setup assigns them once and restarts capture.
 4. Set Discord to **Auto** or **Chat** under **Mixer → Apps**. In Discord → Voice & Video, explicitly select **Clipify (Chat)** for output and **Clipify (Microphone)** for input. Check your stream with a listener.
+
+**Windows playback defaults** · When Mixer routing is ready, Gaming becomes the normal Windows output and Chat becomes the communications output. This can include desktop notifications in your clips. Your Windows microphone stays unchanged. Apps pinned to a headset can still bypass Mixer. To opt out, clear **Use Gaming and Chat as Windows defaults** under **Mixer → Devices**. Pausing routing or quitting Mixer normally restores the previous outputs if still connected and unchanged.
+
+**Headset channels** · Auto matches stereo, 5.1 or 7.1 playback. You can override the layout under **Devices**. Changing layouts reconnects the virtual devices. If a call loses sound, reselect Chat in the calling app. To troubleshoot, use **Save audio report** in Devices.
 
 **Discord video relay** and **Echo Guard** are enabled by default under **Mixer → Devices**. The relay uses **Clipify (Video)** internally for Discord desktop attachments and other playback. Leave that endpoint unassigned in Discord and your recording tracks. The audio goes to **Media**. Mixer checks for an active Chat session, retries after interruptions and supports Discord, PTB and Canary.
 
@@ -61,7 +68,7 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.5
+## Updating to 3.5.6
 
 > **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. The 3.5.3 in-app updater closes both apps automatically.
 

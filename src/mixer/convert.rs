@@ -128,7 +128,7 @@ impl<const C: usize> Filter<C> {
 }
 pub(super) struct Output {
     channels: usize,
-    filter: Filter<2>,
+    filter: Filter<8>,
 }
 impl Output {
     pub fn new(cfg: &SupportedStreamConfig) -> Result<Self, String> {
@@ -140,14 +140,27 @@ impl Output {
             filter,
         })
     }
+    #[cfg(test)]
     pub fn render<T: Sample + FromSample<f32>>(
         &mut self,
         buf: &mut [T],
         mut read: impl FnMut() -> [f32; 2],
     ) {
+        self.render_layout(buf, 2, || {
+            let mut result = [0.; 8];
+            result[..2].copy_from_slice(&read());
+            result
+        })
+    }
+    pub fn render_layout<T: Sample + FromSample<f32>>(
+        &mut self,
+        buf: &mut [T],
+        width: usize,
+        mut read: impl FnMut() -> [f32; 8],
+    ) {
         let f = &mut self.filter;
         for frame in buf.chunks_exact_mut(self.channels) {
-            let [l, r] = if f.taps == 0 {
+            let raw = if f.taps == 0 {
                 read()
             } else {
                 while f.phase >= f.dst {
@@ -156,13 +169,14 @@ impl Output {
                 }
                 f.next()
             };
+            let mapped = super::layout::map(&raw[..width], self.channels);
             let sample = |v: f32| T::from_sample(v.clamp(-1., 1.));
             if self.channels == 1 {
-                frame[0] = sample((l + r) * 0.5)
+                frame[0] = sample((mapped[0] + mapped[1]) * 0.5)
             } else {
-                frame[0] = sample(l);
-                frame[1] = sample(r);
-                frame[2..].fill(T::EQUILIBRIUM);
+                for (i, dst) in frame.iter_mut().enumerate() {
+                    *dst = sample(mapped.get(i).copied().unwrap_or_default());
+                }
             }
         }
     }
@@ -215,6 +229,29 @@ mod tests {
         assert!((cycles - 997. * s.len() as f64 / rate as f64).abs() < 1.1);
         let rms = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
         assert!((rms - 0.424).abs() < 0.01, "{rate}: {rms}");
+    }
+    #[test]
+    fn preserves_surround_at_different_clocks() {
+        for n in [6, 8] {
+            for rate in [44100, 48000, 96000] {
+                let mut out = Output::new(&cfg(rate, n as u16, SampleFormat::F32)).unwrap();
+                let mut b = vec![0.; n * rate as usize / 10];
+                let mut i = 0;
+                out.render_layout(&mut b, n, || {
+                    let mut f = [0.; 8];
+                    f[n - 1] = tone(i, RATE, 997.);
+                    i += 1;
+                    f
+                });
+                assert!(b
+                    .chunks_exact(n)
+                    .all(|f| f[..n - 1].iter().all(|x| *x == 0.)));
+                check(
+                    &b.chunks_exact(n).map(|f| f[n - 1]).collect::<Vec<_>>(),
+                    rate,
+                );
+            }
+        }
     }
     #[test]
     fn output_clock_and_surround() {

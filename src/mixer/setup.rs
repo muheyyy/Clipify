@@ -187,6 +187,7 @@ pub struct Setup {
     pub system_open: bool,
     pub launched: bool,
     marker_check: Option<Instant>,
+    pending_layout: bool,
 }
 pub fn signal_installed() {
     if let Err(e) = fs::write(home().join("streammix-installed.pending"), b"1") {
@@ -375,7 +376,16 @@ impl Setup {
                     return;
                 }
             } else if !setup {
-                // Refresh the picker without resetting previously assigned tracks.
+                if absent.is_empty() && p.streammix.assigned {
+                    self.pending_layout = recording;
+                    if !recording
+                        && reconnect_tracks(&mut p.cfg.audio_tracks, &ids, policy::playback_slot)
+                    {
+                        self.status =
+                            "Mixer tracks reconnected. Check Discord’s Chat output.".into();
+                        *notice = self.status.clone();
+                    }
+                }
             } else if !absent.is_empty() {
                 self.status = format!("Waiting for {absent}. Check Mixer → Devices.");
             } else if recording {
@@ -392,7 +402,8 @@ impl Setup {
                 }
             }
         }
-        if ((setup && !p.streammix.assigned)
+        if ((self.pending_layout && !recording)
+            || (setup && !p.streammix.assigned)
             || migrate
             || self.refresh_until.is_some_and(|t| Instant::now() < t))
             && self.scan.is_none()
@@ -534,4 +545,35 @@ fn live_setup_dry_run() {
     app.poll(&mut p, &mut list, false, &mut message);
     assert_eq!(p.cfg.audio_tracks[0].source, TrackSource::System);
     assert!(app.scan.is_none());
+}
+
+fn reconnect_tracks(
+    tracks: &mut [TrackSpec],
+    ids: &Slots,
+    slot: impl Fn(&str) -> Option<usize>,
+) -> bool {
+    let mut changed = false;
+    for t in tracks {
+        if let TrackSource::Device { device_id } = &mut t.source {
+            if let Some(i) = slot(device_id) {
+                if i < 3 && !ids[i].is_empty() && *device_id != ids[i] {
+                    *device_id = ids[i].clone();
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+#[test]
+fn refresh_only_previous_mixer_tracks() {
+    let mut tracks = vec![
+        track("Custom".into(), source(1, "oldchat")),
+        track("Other".into(), source(0, "other")),
+    ];
+    let ids = ["g".into(), "newchat".into(), "m".into(), "mic".into()];
+    assert!(reconnect_tracks(&mut tracks, &ids, |s| (s == "oldchat").then_some(1)));
+    assert_eq!(tracks[0].name, "Custom");
+    assert_eq!(tracks[0].source, source(1, "newchat"));
+    assert_eq!(tracks[1].source, source(0, "other"));
 }
