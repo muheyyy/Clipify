@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.5 — Live audio routing
+
+- Mixer now checks where Windows is actually playing audio. The channel list shows active sessions, and **Apps** distinguishes live playback from idle assignments.
+- If a game or media app stays on the wrong output, Mixer retries the route once. If the app still uses another device, **Apps** shows which one. Choose **Default** in the app and reopen its audio session to let Mixer route it.
+- Device checks and Discord video routing continue while the Mixer window is hidden. Chat stays separate from Gaming and Media until headphone playback.
+
+**Discord** · Keep the voice output explicitly set to **Clipify (Chat)**. Mixer leaves Discord’s split routing alone. Mixer remains experimental.
+
 ## 3.5.4 — Discord video relay
 
 - Clipify’s editor now plays through Media when available, with Windows playback as a fallback.

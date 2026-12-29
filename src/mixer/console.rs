@@ -516,6 +516,11 @@ impl Preview {
                             if category(&a.exe, &self.plan.rules) != Some(i) {
                                 continue;
                             }
+                            if self.plan.active
+                                && !a.active_outputs.contains(&self.plan.rules.outputs[i])
+                            {
+                                continue;
+                            }
                             if count == 0 {
                                 note(ui, "Apps");
                             }

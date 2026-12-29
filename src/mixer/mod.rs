@@ -741,7 +741,50 @@ impl Preview {
     }
 }
 
-impl eframe::App for Preview {
+// The audio callback and routing worker never acquire this lock. The
+// supervisor keeps device discovery and relay handshakes alive without frames.
+struct MixerWindow {
+    state: Arc<std::sync::Mutex<Preview>>,
+    stop: Sender<()>,
+    supervisor: Option<thread::JoinHandle<()>>,
+}
+impl MixerWindow {
+    fn new(app: Preview) -> Self {
+        let state = Arc::new(std::sync::Mutex::new(app));
+        let shared = state.clone();
+        let (stop, rx) = channel();
+        let supervisor = thread::spawn(move || loop {
+            if let Ok(mut state) = shared.try_lock() {
+                state.poll();
+            }
+            if !matches!(
+                rx.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        });
+        Self {
+            state,
+            stop,
+            supervisor: Some(supervisor),
+        }
+    }
+}
+impl Drop for MixerWindow {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.supervisor.take() {
+            let _ = worker.join();
+        }
+    }
+}
+impl eframe::App for MixerWindow {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.state.lock().unwrap().update(ctx, frame)
+    }
+}
+impl Preview {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.appearance.sync(ctx, frame);
         if let Some((tray, rx)) = &self.tray {
@@ -769,7 +812,7 @@ impl eframe::App for Preview {
                 });
             }
         }
-        self.poll();
+
         ctx.request_repaint_after(Duration::from_millis(if self.host.is_some() {
             80
         } else {
@@ -943,7 +986,7 @@ pub fn preview() -> eframe::Result {
                     app.start_host();
                 }
             }
-            Ok(Box::new(app))
+            Ok(Box::new(MixerWindow::new(app)))
         }),
     )
 }

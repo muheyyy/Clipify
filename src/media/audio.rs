@@ -185,6 +185,8 @@ impl AudioCapture {
 /// An app that is currently producing (or registered to produce) sound.
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioApp {
+    #[serde(skip)]
+    pub active_outputs: Vec<String>,
     pub pid: u32,
     pub exe: String,
     pub title: String,
@@ -759,13 +761,18 @@ mod imp {
     pub(super) fn list_audio_apps() -> Vec<AudioApp> {
         let mut out: Vec<AudioApp> = Vec::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             let result = (|| -> windows::core::Result<()> {
                 let enumerator: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
                 let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
                 for d in 0..devices.GetCount()? {
                     let Ok(device) = devices.Item(d) else { continue };
+                    let endpoint = device.GetId().ok().and_then(|p| {
+                        let id = p.to_string().ok();
+                        CoTaskMemFree(Some(p.0.cast()));
+                        id
+                    });
                     let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
                     let Ok(sessions) = mgr.GetSessionEnumerator() else { continue };
                     for i in 0..sessions.GetCount()? {
@@ -775,8 +782,16 @@ mod imp {
                         if pid == 0 || pid == std::process::id() { continue; }
                         let Some(exe) = exe_of(pid) else { continue };
                         let title = exe.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
-                        if !out.iter().any(|a| a.exe.eq_ignore_ascii_case(&exe)) {
-                            out.push(AudioApp { exe, title, pid });
+                        let index = out.iter().position(|a| a.exe.eq_ignore_ascii_case(&exe)).unwrap_or_else(|| {
+                            out.push(AudioApp { exe, title, pid, active_outputs: Vec::new() });
+                            out.len()-1
+                        });
+                        if ctl.GetState().ok() == Some(AudioSessionStateActive) {
+                            if let Some(id) = &endpoint {
+                                let app = &mut out[index];
+                                if app.active_outputs.is_empty() { app.pid = pid; }
+                                if !app.active_outputs.contains(id) { app.active_outputs.push(id.clone()); }
+                            }
                         }
                     }
                 }
@@ -785,7 +800,7 @@ mod imp {
             if let Err(e) = result {
                 log::warn!("[clipify::audio] session list: {e}");
             }
-            CoUninitialize();
+            if initialized { CoUninitialize(); }
         }
         out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
         out
@@ -1435,8 +1450,8 @@ mod imp {
 
     pub(super) fn list_audio_apps() -> Vec<AudioApp> {
         vec![
-            AudioApp { exe: "discord.exe".into(), title: "discord".into(), pid: 0 },
-            AudioApp { exe: "spotify.exe".into(), title: "spotify".into(), pid: 0 },
+            AudioApp { active_outputs: Vec::new(), exe: "discord.exe".into(), title: "discord".into(), pid: 0 },
+            AudioApp { active_outputs: Vec::new(), exe: "spotify.exe".into(), title: "spotify".into(), pid: 0 },
         ]
     }
 

@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.4 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.4/Clipify-Setup-3.5.4-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.4) · [Changelog](CHANGELOG.md)
+**[Download Clipify 3.5.5 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.5/Clipify-Setup-3.5.5-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.5) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.4** · [Clipify Mixer](#clipify-mixer) can send Discord videos and editor playback to Media while voice calls stay on Chat.
+**New in 3.5.5** · [Clipify Mixer](#clipify-mixer) checks live Windows audio sessions, retries stale routes and shows where an app is playing.
 
 ## Save your first clip
 
@@ -61,7 +61,7 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.4
+## Updating to 3.5.5
 
 > **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. The 3.5.3 in-app updater closes both apps automatically.
 

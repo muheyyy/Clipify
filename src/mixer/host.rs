@@ -168,9 +168,38 @@ fn valid_range(off: usize, len: usize, pos: usize, ch: usize) -> bool {
         && len % (ch * 2) == 0
         && pos % (ch * 2) == 0
 }
+// Keep voice monitoring out of the game/media path. Only combine at the
+// physical output. SAR capture tracks and Video stay upstream of this sum.
+#[derive(Default, Clone, Copy)]
+struct Bus {
+    program: f32,
+    monitor: f32,
+}
+impl Bus {
+    fn add(&mut self, channel: usize, sample: f32) {
+        match channel {
+            0 | 2 => self.program += sample,
+            1 => self.monitor += sample,
+            _ => {}
+        }
+    }
+    fn headphones(self) -> f32 {
+        self.program + self.monitor
+    }
+}
+#[test]
+fn separate_program_and_private_monitor() {
+    let mut bus = Bus::default();
+    for (i, s) in [0.125, 0.25, 0.5, 1., 1.].into_iter().enumerate() {
+        bus.add(i, s);
+    }
+    assert_eq!(bus.program, 0.625);
+    assert_eq!(bus.headphones(), 0.875);
+}
 impl Mixer {
     fn refill(&mut self) {
         self.block.fill(0.);
+        let mut buses = [Bus::default(); PERIOD * 2];
         self.cursor = 0;
         let v = &self.ctl.voice;
         let mut mic = [0f32; PERIOD];
@@ -240,9 +269,12 @@ impl Mixer {
             }
             self.ctl.peak[i].fetch_max((peak * 10000.) as u32, Relaxed);
             let gain = self.ctl.gain[i].load(Relaxed) as f32 / 100.;
-            for (out, v) in self.block.iter_mut().zip(samples) {
-                *out += v * gain
+            for (bus, v) in buses.iter_mut().zip(samples) {
+                bus.add(i, v * gain)
             }
+        }
+        for (out, bus) in self.block.iter_mut().zip(buses) {
+            *out += bus.headphones();
         }
     }
     fn render(&mut self, buf: &mut [f32]) {
@@ -746,6 +778,11 @@ fn media_window_cycle() {
     }
 }
 
+#[test]
+#[ignore]
+fn live_gaming_meter() {
+    check_channel_meter(0);
+}
 #[test]
 #[ignore]
 fn live_media_meter() {
