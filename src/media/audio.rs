@@ -74,13 +74,13 @@ pub struct TrackSpec {
     pub volume: u32,
     #[serde(default)]
     pub noise_suppression: bool,
-    #[serde(default = "default_true")]
+    #[serde(default, skip_serializing)]
     pub send_to_monitor: bool,
-    #[serde(default = "default_100")]
+    #[serde(default = "default_100", skip_serializing)]
     pub monitor_volume: u32,
 }
 
-fn default_true() -> bool { true }
+
 fn default_100() -> u32 { 100 }
 
 #[derive(Debug)]
@@ -1270,7 +1270,7 @@ mod imp {
                         }
                         let pts = pos * HNS_PER_SECOND / SAMPLE_RATE as i64;
                         let gen = generation.load(Ordering::Acquire);
-                        if mic { health.measure(&pcm); }
+                        health.measure(&pcm);
                         let mut encode = || enc.encode(&pcm, pts, |payload, t, d| {
                             #[cfg(test)]
                             if health.stall_aac.load(Ordering::Relaxed) { return; }

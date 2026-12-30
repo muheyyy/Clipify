@@ -505,7 +505,7 @@ group(ui,|ui|{
 row(ui,t("Save sound","Speicherton"),t("Set to 0% for a visual notification only.","Bei 0 % erscheint nur die Einblendung."),264.,|ui|{
 ui.spacing_mut().slider_width=96.;
 themes::volume_slider(ui,Slider::new(&mut self.p.save_volume,0..=100).suffix(" %"));
-if ui.button(t("Preview","Vorschau")).clicked(){feedback::show(self.p.save_volume,de,true,self.p.save_sound);}
+if art::text_button(ui,t("Preview","Vorschau"),false).clicked(){feedback::show(self.p.save_volume,de,true,self.p.save_sound);}
 });
 row(ui,t("Sound effect","Toneffekt"),t("Plays when a clip is saved.","Wird beim Speichern eines Clips abgespielt."),264.,|ui|{
     ComboBox::from_id_salt("save_sound").width(ui.available_width()).selected_text(self.p.save_sound.label()).show_ui(ui,|ui|{
@@ -528,83 +528,32 @@ let mut rate=c.bitrate_kbps/1000;if ui.add(Slider::new(&mut rate,2..=80).show_va
 row(ui,"Codec",t("H.264 works on more devices. HEVC saves space.","H.264 ist kompatibler. HEVC spart Platz."),150.,|ui|c.codec=if choices(ui,&["H.264","HEVC"],(c.codec==Codec::Hevc)as usize)==1{Codec::Hevc}else{Codec::H264});
 row(ui,"Encoder",t("Selected automatically during capture.","Automatische Auswahl bei Aufnahme."),230.,|ui|{ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.add(Label::new(RichText::new(if self.running{&self.stats.encoder.friendly_name}else{t("Automatic","Automatisch")}).color(muted(ui))).truncate());});});});},
 3=>{
-caption(ui,t("Clipify Mixer · Experimental","Clipify Mixer · Experimentell"));
-group(ui,|ui|{
+caption(ui,"Clipify Mixer");
+gallery::channel_card(ui,ui.visuals().selection.bg_fill,false,false,|ui|{
     if !self.p.streammix.assigned {
         ui.label(t("Record games, chat, media and your mic separately.","Spiel, Chat, Medien und Mikrofon getrennt aufnehmen."));
         ui.small(t("The SAR driver needs admin approval. Setup restarts capture and clears your unsaved replay.","Der SAR-Treiber benötigt Administratorrechte. Die Einrichtung startet die Aufnahme neu und leert den Replay-Puffer."));
     }
     self.mixer_setup.settings(ui,&mut self.p.streammix,de);
 });
-caption(ui,t("Audio routing","Audioausgabe"));
-group(ui,|ui|{
-{let (title,hint,id)=(t("Personal mix","Persönlicher Mix"),t("Listen through your headset or speakers.","Auf Kopfhörern oder Lautsprechern hören."),&mut c.monitor_output_device_id);
-row(ui,title,hint,320.,|ui|{let off=t("Off","Aus");let label=self.devices.iter().find(|d|d.id==*id).map(|d|d.name.as_str()).unwrap_or(if id.is_empty(){off}else{t("Disconnected","Getrennt")});
-ComboBox::from_id_salt(title).width(ui.available_width()).truncate().selected_text(label).show_ui(ui,|ui|{ui.selectable_value(id,String::new(),off);for d in self.devices.iter().filter(|d|d.kind=="render"){ui.selectable_value(id,d.id.clone(),&d.name);}});});}
-row(ui,t("Mute microphone","Mikrofon stumm"),t("Silence all microphone inputs.","Alle Mikrofoneingänge stummschalten."),40.,|ui|switch(ui,&mut self.p.mute));});
+caption(ui,t("Microphone","Mikrofon"));
+audio_ui::switch_row(ui,&mut self.p.mute,t("Mute microphone","Mikrofon stumm"),t("Silence all microphone inputs.","Alle Mikrofoneingänge stummschalten."),true,de);
 caption(ui,&format!("{}    {}/6",names[3],c.audio_tracks.len()));
 let mut remove=None;
-for (i,a) in c.audio_tracks.iter_mut().enumerate(){ui.push_id(i,|ui|{
-group(ui,|ui|{
-ui.add_space(10.);
-let mic=matches!(a.source,TrackSource::Input{..}|TrackSource::Mic);
-let source=match &a.source{TrackSource::Device{device_id}|TrackSource::Input{device_id}=>self.devices.iter().find(|d|&d.id==device_id).map(|d|d.name.as_str()).unwrap_or(t("Disconnected","Getrennt")),TrackSource::Mic=>t("Default microphone","Standardmikrofon"),TrackSource::System=>t("System audio","Systemaudio"),_=>"Apps"};
-ui.horizontal(|ui|{
-ui.spacing_mut().item_spacing.x=8.;
-editor::picker(ui,&a.name,&mut self.p.icons);
-let old=a.name.clone();
-let w=(ui.available_width()-252.).clamp(112.,325.);
-if ui.add(TextEdit::singleline(&mut a.name).desired_width(w).margin(vec2(8.,6.))).changed(){if let Some(v)=self.p.icons.get(&old).copied(){self.p.icons.insert(a.name.clone(),v);}}
-ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-if ui.button("×").on_hover_text(t("Remove track","Spur entfernen")).clicked(){remove=Some(i);}
-ui.label(format!("{} %",a.volume));
-ui.spacing_mut().slider_width=130.;themes::volume_slider(ui,Slider::new(&mut a.volume,0..=200).show_value(false));});});
-ui.add_space(5.);
-ComboBox::from_id_salt("track-source").selected_text(source).width(ui.available_width().min(470.)).truncate().show_ui(ui,|ui|{
-ui.selectable_value(&mut a.source,TrackSource::System,t("System audio","Systemaudio"));
-ui.selectable_value(&mut a.source,TrackSource::Mic,t("Default microphone","Standardmikrofon"));
-for d in &self.devices{
-let src=if d.kind=="capture"{TrackSource::Input{device_id:d.id.clone()}}else{TrackSource::Device{device_id:d.id.clone()}};
-ui.selectable_value(&mut a.source,src,&d.name);
-}
-});
-if mic {
-    let health = self.stats.track_health.get(i).filter(|h| self.running && h.source == a.source);
-    let error = health.and_then(|h| h.error.lock().clone());
-    let muted_track = self.p.mute || a.volume == 0;
-    let level = if muted_track || error.is_some() { -60.0 } else { health.map_or(-60.0, |h| h.db()) };
-    if health.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(50)); }
-    ui.horizontal(|ui| {
-        let (bar,_) = ui.allocate_exact_size(vec2((ui.available_width()-100.).max(40.),7.),Sense::hover());
-        ui.painter().rect_filled(bar,3.,ui.visuals().widgets.inactive.bg_fill);
-        let fraction = (level+60.)/60.;
-        for (start,end,color) in [(0.,0.8,Color32::from_rgb(50,205,147)),(0.8,0.95,Color32::from_rgb(255,182,68)),(0.95,1.,Color32::from_rgb(248,84,98))] {
-            if fraction > start {
-                let mut fill=bar;
-                fill.min.x+=bar.width()*start;
-                fill.max.x=bar.left()+bar.width()*fraction.min(end);
-                ui.painter().rect_filled(fill,2.,color);
-            }
+for (i,a) in c.audio_tracks.iter_mut().enumerate(){
+    ui.push_id(i,|ui|{
+        if audio_ui::recording_track(ui,a,&mut self.p.icons,&self.devices,&self.stats,i,self.running,self.p.mute,de) {
+            remove=Some(i);
         }
-        let text = if !self.running { t("Stopped","Gestoppt").into() }
-            else if error.is_some() { t("Retrying","Neustart").into() }
-            else if muted_track { t("Muted","Stumm").into() }
-            else if health.is_none() { t("Starting","Startet").into() }
-            else if level<=-60. { t("Silent","Stille").into() }
-            else { format!("{level:.0} dBFS") };
-        ui.small(text);
     });
-    if let Some(msg) = error { ui.colored_label(ui.visuals().error_fg_color,msg); }
+    ui.add_space(4.);
 }
-ui.add_space(6.);
-ui.horizontal_wrapped(|ui|{ui.checkbox(&mut a.send_to_monitor,"Monitor");if mic{ui.checkbox(&mut a.noise_suppression,t("Noise suppression","Rauschunterdrückung"));}});
-ui.add_space(7.);});});}
 if let Some(i)=remove{c.audio_tracks.remove(i);}
 ui.horizontal(|ui|{
-if c.audio_tracks.len()<6{ComboBox::from_id_salt("add").selected_text(t("+  Add audio track","+  Audiospur hinzufügen")).width(210.).truncate().show_ui(ui,|ui|{
+if c.audio_tracks.len()<6{audio_ui::selector(ui,"add",208.,ui.visuals().selection.bg_fill,t("+  Add audio track","+  Audiospur hinzufügen"),|ui|{
 ui.set_max_width(470.);
 for (name,src) in [("System".to_owned(),TrackSource::System),("Mic".to_owned(),TrackSource::Mic)].into_iter().chain(self.devices.iter().map(|d|(d.name.clone(),if d.kind=="render"{TrackSource::Device{device_id:d.id.clone()}}else{TrackSource::Input{device_id:d.id.clone()}}))){if !c.audio_tracks.iter().any(|a|a.source==src)&&ui.selectable_label(false,&name).clicked(){c.audio_tracks.push(track(name,src));}}});}
-if ui.button(t("Refresh devices","Geräte aktualisieren")).clicked(){self.devices=mixer::ui_devices();}});
+if art::text_button(ui,t("Refresh devices","Geräte aktualisieren"),false).clicked(){self.devices=mixer::ui_devices();}});
 ui.label(RichText::new(t("Using separate Sonar channels? Remove System to avoid recording audio twice.","Bei einzelnen Sonar-Kanälen System entfernen, um doppelten Ton zu vermeiden.")).color(muted(ui)).size(12.));},
 4=>{caption(ui,t("Global shortcuts","Globale Tastenkürzel"));group(ui,|ui|row(ui,t("Save clip","Clip speichern"),t("Click the shortcut, then press a key or combination. Esc cancels.","Klicken und Tastenkombination drücken. Esc bricht ab."),275.,|ui|{
 let picking=shell::picking();
@@ -612,7 +561,7 @@ if ui.add_sized([220.,34.],Button::new(if picking{t("Press keys…","Tasten drü
 if crate::art::button(ui,crate::art::Icon::Reset,"",t("Restore Ctrl + Shift + F8","Strg + Shift + F8 wiederherstellen"),false).clicked(){shell::listen(false);self.p.key=0x677;}
 }));},
 5=>{caption(ui,t("Clip library","Bibliothek"));group(ui,|ui|{
-row(ui,t("Clip folder","Speicherort"),t("Choose where new clips are saved.","Speicherort für neue Clips."),360.,|ui|{ui.add(TextEdit::singleline(&mut self.path).desired_width(ui.available_width()-106.));if ui.button(t("Apply","Übernehmen")).clicked(){let p=PathBuf::from(self.path.trim());if p.is_absolute()&&fs::create_dir_all(&p).is_ok(){c.output_dir=p;}else{self.notice=t("Invalid folder","Ungültiger Ordner").into()}}});
+row(ui,t("Clip folder","Speicherort"),t("Choose where new clips are saved.","Speicherort für neue Clips."),360.,|ui|{ui.add(TextEdit::singleline(&mut self.path).desired_width(ui.available_width()-106.));if art::text_button(ui,t("Apply","Übernehmen"),false).clicked(){let p=PathBuf::from(self.path.trim());if p.is_absolute()&&fs::create_dir_all(&p).is_ok(){c.output_dir=p;}else{self.notice=t("Invalid folder","Ungültiger Ordner").into()}}});
 row(ui,t("Group by active app","Nach App sortieren"),t("Save clips in a subfolder for each app.","Für jede App einen Unterordner anlegen."),40.,|ui|switch(ui,&mut self.p.group));});},
 6=>{
 caption(ui,t("Startup","Autostart"));
@@ -649,7 +598,7 @@ self.updates.session(self.running,self.recording || self.editor.is_some() || sel
 if self.updates.ui(ui,de){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}
 });
 caption(ui,"Clipify");group(ui,|ui|{
-row(ui,t("Diagnostics","Diagnose"),&format!("{:.1} fps   ·   {} {}",self.stats.capture_fps,self.stats.dropped_frames,t("frames dropped","verworfene Bilder")),146.,|ui|{if ui.button(t("Open logs","Protokolle öffnen")).clicked(){open(home())}});
+row(ui,t("Diagnostics","Diagnose"),&format!("{:.1} fps   ·   {} {}",self.stats.capture_fps,self.stats.dropped_frames,t("frames dropped","verworfene Bilder")),146.,|ui|{if art::text_button(ui,t("Open logs","Protokolle öffnen"),false).clicked(){open(home())}});
 row(ui,t("Memory usage","Arbeitsspeicher"),t("Total RAM includes the replay buffer.","Der Replay-Puffer ist im Gesamtwert enthalten."),230.,|ui|{ui.label(format!("{} MiB  ·  {} MiB {}",self.stats.process_rss_bytes>>20,self.stats.ring_bytes>>20,t("replay","Puffer")));});
 row(ui,t("Close to system tray","Im Infobereich behalten"),t("Keep recording when you close the window.","Beim Schließen weiter aufnehmen."),40.,|ui|switch(ui,&mut self.p.tray));});
 ui.add_space(10.);if ui.button(RichText::new(t("Quit Clipify","Clipify beenden")).color(tone(ui,0xff8585,0xb82b33))).clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}},

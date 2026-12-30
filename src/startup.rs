@@ -21,6 +21,20 @@ pub fn set(on: bool) -> io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
     write(&key, &exe, on)
 }
+// A successful in-app upgrade can move a preview into Program Files.
+// Migrate only the entry belonging to the copy that requested the update.
+pub fn after_update(old: &Path, installed: &Path) -> io::Result<()> {
+    if old == installed || !installed.is_file() {return Ok(());}
+    let key=RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_SET_VALUE)?;
+    migrate(&key, old, installed)
+}
+
+fn migrate(key: &RegKey, old: &Path, installed: &Path) -> io::Result<()> {
+    if key.get_value::<String,_>(NAME).is_ok_and(|v| v.eq_ignore_ascii_case(&command(old))) {
+        write(key,installed,true)?;
+    }
+    Ok(())
+}
 fn write(key: &RegKey, exe: &Path, on: bool) -> io::Result<()> {
     let value = command(exe);
     if on {
@@ -58,7 +72,13 @@ fn isolated_toggle() {
     let exe = std::env::current_exe().unwrap();
     write(&key, &exe, true).unwrap();
     assert_eq!(key.get_value::<String, _>(NAME).unwrap(), command(&exe));
-    write(&key, &exe, false).unwrap();
+    let next = Path::new(r"C:\Program Files\Clipify Native\clipify-native.exe");
+    migrate(&key, next, next).unwrap();
+    assert_eq!(key.get_value::<String,_>(NAME).unwrap(),command(&exe));
+    migrate(&key, &exe, next).unwrap();
+    assert_eq!(key.get_value::<String,_>(NAME).unwrap(),command(next));
+    write(&key, next, false).unwrap();
+    migrate(&key, &exe, next).unwrap();
     assert!(key.get_value::<String, _>(NAME).is_err());
     drop(key);
     root.delete_subkey(path).unwrap();

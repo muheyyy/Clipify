@@ -109,7 +109,10 @@ fn mp3_wave(data: &'static [u8], volume: u8) -> Option<Vec<u8>> {
 
 #[test]
 fn five_clip_sounds() {
-    assert_eq!(Sound::ALL.map(Sound::label), ["Sage", "Phoenix", "Waylay", "Jett", "Tejo"]);
+    assert_eq!(
+        Sound::ALL.map(Sound::label),
+        ["Sage", "Phoenix", "Waylay", "Jett", "Tejo"]
+    );
     let mut unique = std::collections::HashSet::new();
     for sound in Sound::ALL {
         let full = sound.render(100).expect(sound.label());
@@ -170,6 +173,61 @@ pub fn notify(text: &'static str) {
     });
 }
 
+// The toast also runs when the main window is hidden.
+static APPEARANCE: parking_lot::Mutex<Option<super::themes::Appearance>> =
+    parking_lot::Mutex::new(None);
+
+pub(super) fn set_appearance(style: super::themes::Appearance) {
+    *APPEARANCE.lock() = Some(style);
+}
+
+// Paint once per notification. The layered window handles the fade.
+fn glass_pixels(style: super::themes::Appearance, width: i32, height: i32) -> Vec<u32> {
+    use super::Color32;
+    let (base, panel, _, _) = style.theme.palette();
+    let [r, g, b] = style.accent;
+    let tint = Color32::from_rgb(r, g, b);
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        let v = y as f32 / (height - 1) as f32;
+        let row = panel
+            .lerp_to_gamma(base, v * 0.48)
+            .lerp_to_gamma(Color32::WHITE, 0.12 * (1. - v).powi(4));
+        for x in 0..width {
+            let dx = (x - 32) as f32;
+            let dy = (y - height / 2) as f32;
+            let halo = 0.26 / (1. + dx * dx / 1750. + dy * dy / 1050.);
+            let mut color = row.lerp_to_gamma(tint, halo);
+            let edge_x = (13 - x.min(width - 1 - x)).max(0) as f32;
+            let edge_y = (13 - y.min(height - 1 - y)).max(0) as f32;
+            if edge_x * edge_x + edge_y * edge_y > 144. {
+                color = color
+                    .lerp_to_gamma(tint, 0.43)
+                    .lerp_to_gamma(Color32::WHITE, 0.24 * (1. - v));
+            } else if (5..=7).contains(&x) && dy.abs() < 12. {
+                color = tint;
+            }
+            pixels.push(u32::from_le_bytes([color.b(), color.g(), color.r(), 0]));
+        }
+    }
+    pixels
+}
+
+#[test]
+fn toast_follows_theme_and_accent() {
+    let mut style = super::themes::Appearance::from_pref(&super::Pref::default());
+    style.theme = super::themes::Theme::Slate;
+    style.accent = [247, 136, 68];
+    let dark = glass_pixels(style, 224, 60);
+    assert_eq!(dark[30 * 224 + 6], 0xf78844);
+    assert_ne!(dark[224 * 3 + 100], dark[224 * 56 + 100]);
+    style.theme = super::themes::Theme::Light;
+    assert_ne!(
+        dark[224 * 30 + 100],
+        glass_pixels(style, 224, 60)[224 * 30 + 100]
+    );
+}
+
 unsafe fn popup(text: &str, id: usize) -> windows::core::Result<()> {
     let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
     let mut info = MONITORINFO {
@@ -199,18 +257,35 @@ unsafe fn popup(text: &str, id: usize) -> windows::core::Result<()> {
     let bmp = CreateCompatibleBitmap(screen, width, height);
     ReleaseDC(None, screen);
     let old = SelectObject(dc, bmp);
-    let bg = CreateSolidBrush(COLORREF(0x211916));
-    FillRect(
-        dc,
-        &RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
+    let style = (*APPEARANCE.lock())
+        .unwrap_or_else(|| super::themes::Appearance::from_pref(&super::Pref::default()));
+    let pixels = glass_pixels(style, width, height);
+    let bitmap_info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
         },
-        bg,
+        ..Default::default()
+    };
+    SetDIBitsToDevice(
+        dc,
+        0,
+        0,
+        width as _,
+        height as _,
+        0,
+        0,
+        0,
+        height as _,
+        pixels.as_ptr().cast(),
+        &bitmap_info,
+        DIB_RGB_COLORS,
     );
-    let _ = DeleteObject(bg);
     // Shared resource 1 contains the same 32px artwork used by the tray.
     if let Ok(icon) = LoadIconW(
         windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(),
@@ -221,7 +296,14 @@ unsafe fn popup(text: &str, id: usize) -> windows::core::Result<()> {
     let font = CreateFontW(-19, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
     let prev = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, COLORREF(0xffffff));
+    SetTextColor(
+        dc,
+        COLORREF(if style.theme == super::themes::Theme::Light {
+            0x302117
+        } else {
+            0xffffff
+        }),
+    );
     let _ = TextOutW(dc, 59, 17, &text.encode_utf16().collect::<Vec<_>>());
     SelectObject(dc, prev);
     let _ = DeleteObject(font);

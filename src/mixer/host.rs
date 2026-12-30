@@ -911,7 +911,7 @@ fn media_window_cycle() {
         .unwrap();
     stream.play().unwrap();
     unsafe {
-        let h = FindWindowW(None, w!("Clipify Mixer · Preview")).unwrap();
+        let h = FindWindowW(None, w!("Clipify Mixer")).unwrap();
         let tray = FindWindowW(w!("STATIC"), w!("Clipify.StreamMix.Tray")).unwrap();
         let restore =
             || PostMessageW(tray, WM_APP + 10, WPARAM(1), LPARAM(WM_LBUTTONUP as isize)).unwrap();

@@ -1,7 +1,7 @@
 [package]
 default-run="clipify-native"
 name="clipify-native"
-version="3.5.6"
+version="4.0.0"
 edition="2021"
 license="MIT"
 [dependencies]

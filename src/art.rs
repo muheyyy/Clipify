@@ -101,6 +101,70 @@ pub fn draw(ui: &Ui, k: Icon, o: Pos2, c: Color32) {
         }
     }
 }
+// Keep hit boxes stable while changing the surface on hover, press and focus.
+pub(super) fn surface(ui: &Ui, r: Rect, response: &Response, accent: bool) -> Color32 {
+    let tint = ui.visuals().selection.bg_fill;
+    let base = settings::surface(ui);
+    let hover = response.hovered() || response.has_focus();
+    let down = response.is_pointer_button_down_on();
+    let fill = if !ui.is_enabled() {
+        base.lerp_to_gamma(settings::muted(ui), 0.10)
+    } else if accent {
+        if down {
+            tint.lerp_to_gamma(Color32::BLACK, 0.16)
+        } else if hover {
+            tint.lerp_to_gamma(Color32::WHITE, 0.12)
+        } else {
+            tint
+        }
+    } else {
+        base.lerp_to_gamma(
+            if hover || down {
+                tint
+            } else {
+                themes::volume_rail(themes::current(ui))
+            },
+            if down {
+                0.32
+            } else if hover {
+                0.20
+            } else {
+                0.13
+            },
+        )
+    };
+    gallery::glass(ui, r, 9, hover, Some(fill));
+    let border = if response.has_focus() {
+        ui.visuals().strong_text_color()
+    } else if hover && !accent {
+        fill.lerp_to_gamma(tint, 0.75)
+    } else {
+        fill.lerp_to_gamma(ui.visuals().text_color(), if accent { 0.29 } else { 0.18 })
+    };
+    ui.painter()
+        .rect_stroke(r, 9, Stroke::new(1_f32, border), StrokeKind::Inside);
+    if !ui.is_enabled() {
+        settings::muted(ui)
+    } else if accent {
+        mixer::contrast_ink(fill)
+    } else {
+        ui.visuals().text_color()
+    }
+}
+
+pub(super) fn text_button(ui: &mut Ui, label: &str, accent: bool) -> Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(13.), Color32::WHITE);
+    let size = vec2(galley.size().x + 20., 30.);
+    let (r, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let ink = surface(ui, r, &response, accent);
+    ui.painter()
+        .galley_with_override_text_color(r.center() - galley.size() * 0.5, galley, ink);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 pub fn button(ui: &mut Ui, k: Icon, label: &str, tip: &str, accent: bool) -> Response {
     let text =
         ui.painter()
@@ -111,21 +175,14 @@ pub fn button(ui: &mut Ui, k: Icon, label: &str, tip: &str, accent: bool) -> Res
         text.size().x + 43.
     };
     let (r, b) = ui.allocate_exact_size(vec2(w, 32.), Sense::click());
-    let color = if accent {
-        Color32::WHITE
-    } else {
-        ui.visuals().text_color()
-    };
-    let bg = if accent {
-        ui.visuals().selection.bg_fill
-    } else if b.hovered() {
-        ui.visuals().widgets.hovered.weak_bg_fill
-    } else if !label.is_empty() {
-        ui.visuals().widgets.inactive.weak_bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(r, 7, bg);
+    b.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            ui.is_enabled(),
+            if label.is_empty() { tip } else { label },
+        )
+    });
+    let color = surface(ui, r, &b, accent);
     draw(ui, k, r.left_center() + vec2(16., 0.), color);
     if !label.is_empty() {
         ui.painter().galley_with_override_text_color(

@@ -54,8 +54,59 @@ unsafe fn add_file_paths(data: &IDataObject, paths: &[PathBuf]) -> windows::core
 }
 
 pub unsafe fn drag(hwnd: isize, paths: &[PathBuf]) -> windows::core::Result<()> {
-    // WebView2 already initialised OLE on this thread; this is a no-op
-    // (S_FALSE) then, and makes the call safe either way.
+    drag_preview(hwnd, paths, None)
+}
+
+unsafe fn set_scene(data: &IDataObject, scene: &image::RgbaImage) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::{COLORREF, POINT, SIZE},
+        Graphics::Gdi::*,
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, SHDRAGIMAGE},
+    };
+    let helper: IDragSourceHelper =
+        CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+    let (w, h) = scene.dimensions();
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), scene.as_raw().len());
+    for (out, pixel) in pixels.chunks_exact_mut(4).zip(scene.pixels()) {
+        out.copy_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    }
+    let image = SHDRAGIMAGE {
+        sizeDragImage: SIZE {
+            cx: w as i32,
+            cy: h as i32,
+        },
+        ptOffset: POINT { x: 8, y: 8 },
+        hbmpDragImage: bitmap,
+        crColorKey: COLORREF(u32::MAX),
+    };
+    // The shell takes ownership on success.
+    if let Err(e) = helper.InitializeFromBitmap(&image, data) {
+        let _ = DeleteObject(bitmap);
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub unsafe fn drag_preview(
+    hwnd: isize,
+    paths: &[PathBuf],
+    scene: Option<&image::RgbaImage>,
+) -> windows::core::Result<()> {
     OleInitialize(None)?;
 
     let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
@@ -76,6 +127,10 @@ pub unsafe fn drag(hwnd: isize, paths: &[PathBuf]) -> windows::core::Result<()> 
         let items: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const _).collect();
         let data: IDataObject = SHCreateDataObject(None, Some(&items), None)?;
         add_file_paths(&data, paths)?;
+        if let Some(scene) = scene {
+            // CF_HDROP remains usable even with shell visual effects disabled.
+            let _ = set_scene(&data, scene);
+        }
         SHDoDragDrop(HWND(hwnd as *mut _), &data, None, DROPEFFECT_COPY)?;
         Ok(())
     })();
@@ -84,4 +139,27 @@ pub unsafe fn drag(hwnd: isize, paths: &[PathBuf]) -> windows::core::Result<()> 
     }
     windows::Win32::System::Ole::OleUninitialize();
     result
+}
+
+#[cfg(test)]
+#[test]
+fn shell_thumbnail_keeps_file_drop() {
+    unsafe {
+        OleInitialize(None).unwrap();
+        {
+            let data: IDataObject = SHCreateDataObject(None, None, None).unwrap();
+            let file = std::env::current_exe().unwrap();
+            add_file_paths(&data, &[file]).unwrap();
+            set_scene(&data, &image::RgbaImage::new(160, 90)).unwrap();
+            let format = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                dwAspect: DVASPECT_CONTENT.0 as u32,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+                ..Default::default()
+            };
+            data.QueryGetData(&format).ok().unwrap();
+        }
+        windows::Win32::System::Ole::OleUninitialize();
+    }
 }

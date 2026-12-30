@@ -190,13 +190,17 @@ impl Updates {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 
-    pub fn badge(&mut self, ui: &mut Ui, de: bool) {
-        let label = match self.state {
+    pub fn badge_label(&self, de: bool) -> Option<&'static str> {
+        Some(match self.state {
             State::Available(_) => if de { "Update verfügbar" } else { "Update available" },
             State::Ready(_) => if de { "Update bereit" } else { "Update ready" },
             State::Downloading => if de { "Update wird geladen…" } else { "Downloading…" },
-            _ => return,
-        };
+            _ => return None,
+        })
+    }
+
+    pub fn badge(&mut self, ui: &mut Ui, de: bool) {
+        let Some(label) = self.badge_label(de) else { return };
         let button = ui.button(RichText::new(label).strong());
         Self::dot(ui);
         if button.clicked() {
@@ -384,6 +388,54 @@ fn install(v: &str, pid: u32, restore_mixer:&mut bool) -> Result<()> {
         _=>Err(format!("Installer exited {code}. See update.log")),
     }
 }
+// Do not block the recorder UI. The updater is a separate process and can
+// wait for the replacement Mixer to own its tray before resuming capture.
+pub(super) fn start_mixer_and_wait(command: &mut Command) -> Result<u32> {
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    for _ in 0..100 {
+        if shell::mixer_pid() == Some(child.id()) {
+            return Ok(child.id());
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("Mixer exited during startup ({status})"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("Mixer tray did not appear within 10 seconds".into())
+}
+
+fn restart_commands(exe: &std::path::Path, replay: Option<&std::ffi::OsStr>, restore: bool, ok: bool) -> (Option<Command>, Command) {
+    let mut recorder = Command::new(exe);
+    if let Some(flag) = replay { recorder.arg(flag); }
+    if !ok { recorder.arg("--update-failed"); }
+    let mixer = restore.then(|| {
+        let mut cmd = Command::new(exe);
+        cmd.args(["--mixer", "--setup"]);
+        cmd
+    });
+    (mixer, recorder)
+}
+
+#[test]
+fn update_restarts_both_from_same_build_only_when_needed() {
+    for ok in [true, false] {
+        let exe = std::path::Path::new(if ok { "new/clipify-native.exe" } else { "old/clipify-native.exe" });
+        for restore in [true, false] {
+            for flag in ["--start-recording", "--replay-paused"] {
+                let (mix, rec) = restart_commands(exe, Some(flag.as_ref()), restore, ok);
+                assert_eq!(rec.get_program(), exe);
+                assert!(rec.get_args().any(|a| a == flag));
+                assert_eq!(rec.get_args().any(|a| a == "--update-failed"), !ok);
+                assert_eq!(mix.is_some(), restore);
+                if let Some(mix) = mix {
+                    assert_eq!(mix.get_program(), rec.get_program());
+                    assert!(mix.get_args().any(|a| a == "--mixer"));
+                }
+            }
+        }
+    }
+}
+
 pub fn helper() -> bool {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--install-update")) {
@@ -409,13 +461,22 @@ pub fn helper() -> bool {
             false
         }
     };
+    if ok {
+        if let Err(e) = crate::startup::after_update(&old,&installed) {
+            log(&format!("Startup path after update: {e}"));
+        }
+    }
     let exe = if ok { installed } else { old };
     if exe.is_absolute() && exe.file_name() == Some(std::ffi::OsStr::new("clipify-native.exe")) {
-        let mut cmd = Command::new(exe);
-        if let Some(flag)=replay{cmd.arg(flag);}
-        if restore_mixer{cmd.arg("--restore-mixer");}
-        if !ok {
-            cmd.arg("--update-failed");
+        let (mixer, mut cmd) = restart_commands(&exe, replay.as_deref(), restore_mixer, ok);
+        if let Some(mut mixer) = mixer {
+            match start_mixer_and_wait(&mut mixer) {
+                Ok(pid) => log(&format!("Update restored Mixer pid={pid} from {}", exe.display())),
+                Err(e) => {
+                    log(&format!("Update Mixer restart: {e}. Retrying from Clipify."));
+                    cmd.arg("--restore-mixer");
+                }
+            }
         }
         if let Err(e) = cmd.spawn() {
             log(&e.to_string());

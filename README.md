@@ -6,11 +6,11 @@
 
 Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
 
-**[Download Clipify 3.5.6 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v3.5.6/Clipify-Setup-3.5.6-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v3.5.6) · [Changelog](CHANGELOG.md)
+**[Download Clipify 4.0.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.0/Clipify-Setup-4.0.0-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.0) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 3.5.6** · [Clipify Mixer](#clipify-mixer) can route default playback through Gaming and calls through Chat. The editor shows track levels as you play a clip, and the library loads visible thumbnails in the background.
+**New in 4.0.0** · Watch live audio levels on every recording track, adjust the mix in the editor and drag a preview to share the exported MP4. [Clipify Mixer](#clipify-mixer) adds clearer device controls and recovery when Steam takes over playback.
 
 **VALORANT** · Under **Settings → Quality → Stretch to screen**, narrower fullscreen gameplay fills a 16:9 recording. This is on by default for VALORANT only. Turn it off to keep the original proportions. Changing capture resolution can reset the replay buffer.
 
@@ -26,7 +26,7 @@ Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to cap
 
 ## Clipify Mixer
 
-> **Clipify Mixer is experimental.** Check your microphone and playback devices and make a short test clip before streaming. You can use Clipify without the mixer.
+> **Clipify Mixer is optional.** Check your microphone and playback devices and make a short test clip before streaming. You can use Clipify without the mixer.
 
 Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
 
@@ -35,11 +35,13 @@ Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**.
 3. Check **Gaming**, **Chat**, **Media** and **Microphone** under **Audio Tracks**. Setup assigns them once and restarts capture.
 4. Set Discord to **Auto** or **Chat** under **Mixer → Apps**. In Discord → Voice & Video, explicitly select **Clipify (Chat)** for output and **Clipify (Microphone)** for input. Check your stream with a listener.
 
-**Windows playback defaults** · When Mixer routing is ready, Gaming becomes the normal Windows output and Chat becomes the communications output. This can include desktop notifications in your clips. Your Windows microphone stays unchanged. Apps pinned to a headset can still bypass Mixer. To opt out, clear **Use Gaming and Chat as Windows defaults** under **Mixer → Devices**. Pausing routing or quitting Mixer normally restores the previous outputs if still connected and unchanged.
+**Windows playback defaults** · When Mixer routing is ready, Gaming becomes the normal Windows output and Chat becomes the communications output. This can include desktop notifications in your clips. Your Windows microphone stays unchanged. Apps pinned to a headset can still bypass Mixer. To opt out, clear **Use Gaming and Chat as defaults** under **Mixer → Devices**. Pausing routing or quitting Mixer normally restores the previous outputs if still connected and unchanged.
+
+If Steam Streaming Speakers takes over, Mixer can restore Gaming and Chat. Turn off recovery in **Devices** for Steam Remote Play. For live monitoring, use Mixer. Clipify no longer plays a second personal mix from the recorder.
 
 **Headset channels** · Auto matches stereo, 5.1 or 7.1 playback. You can override the layout under **Devices**. Changing layouts reconnects the virtual devices. If a call loses sound, reselect Chat in the calling app. To troubleshoot, use **Save audio report** in Devices.
 
-**Discord video relay** and **Echo Guard** are enabled by default under **Mixer → Devices**. The relay uses **Clipify (Video)** internally for Discord desktop attachments and other playback. Leave that endpoint unassigned in Discord and your recording tracks. The audio goes to **Media**. Mixer checks for an active Chat session, retries after interruptions and supports Discord, PTB and Canary.
+**Discord video relay** and **Echo Guard** are enabled by default under **Mixer → Devices**. The relay uses **Clipify (Video)** internally for Discord desktop attachments and other playback. Leave that endpoint unassigned in Discord and your recording tracks. The audio goes to **Media**. Mixer checks for both Chat playback and an active Discord input session before switching routes. The relay can stay on standby in calls without an active input. Discord, PTB and Canary are supported.
 
 Closing the Mixer window keeps routing active. Use its tray icon to reopen it or quit. If you previously used Aux or Stream Mix, choose another source in your apps or OBS.
 
@@ -49,7 +51,7 @@ Closing the Mixer window keeps routing active. Use its tray icon to reopen it or
 
 - **Trim** with **Mark in** and **Mark out** in half-second steps. Start playback inside the selection to stop at the end marker. Click beyond it to review the rest of the clip.
 - **Mix** each track with its own volume slider. Use **M** to mute a track or **S** to hear it alone. For example, mute music while keeping game audio and voice chat.
-- **Save selection** remembers the trim without cutting the original. **Export & share** creates a temporary MP4. Choose a target size for sharing and copy the export somewhere permanent if you want to keep it.
+- **Save selection** remembers the trim without cutting the original. **Export & share** creates a temporary MP4. Drag the finished preview into Discord to share the MP4. Copy the export somewhere permanent if you want to keep it.
 
 ## Recording quality and appearance
 
@@ -68,7 +70,9 @@ Smart Idle pauses replay capture when you lock Windows or after **30 minutes** o
 
 On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
 
-## Updating to 3.5.6
+## Updating to 4.0.0
+
+**From 3.5.6** · Leave Mixer running during the in-app update to reopen both apps. Save your replay before installing. Audio will pause briefly.
 
 > **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. The 3.5.3 in-app updater closes both apps automatically.
 

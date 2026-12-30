@@ -35,6 +35,7 @@ pub fn category(exe: &str, rules: &Rules) -> Option<usize> {
 #[derive(Clone, Default, PartialEq)]
 pub struct Plan {
     pub playback_defaults: bool,
+    pub recover_steam: bool,
     pub video_pid: u32,
     pub active: bool,
     pub rules: Rules,
@@ -488,7 +489,7 @@ pub fn launch() -> (Sender<Plan>, Receiver<Snapshot>, thread::JoinHandle<()>) {
             let ready = p.active && p.playback_defaults && snapshot.available
                 && snapshot.mixer_ids[..3] == p.rules.outputs
                 && snapshot.mixer_ids[..3].iter().all(|id| !id.is_empty());
-            if let Err(message) = playback.update(ready.then_some(&p.rules.outputs)) {
+            if let Err(message) = playback.update(ready.then_some(&p.rules.outputs), &snapshot.outputs, p.recover_steam) {
                 if !snapshot.error.is_empty() { snapshot.error.push_str(" · "); }
                 snapshot.error.push_str(&message);
             }

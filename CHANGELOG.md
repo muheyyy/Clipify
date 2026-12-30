@@ -1,5 +1,22 @@
 # Changelog
 
+## Clipify 4.0.0
+
+**Updating from 3.5.6**
+Save your replay, finish any full recording and close the editor. Keep Mixer running if you want it to reopen. In **Settings → System**, check for updates, download 4.0.0 and choose **Install and restart**. Approve the Windows prompt if shown. Audio will pause briefly. Clipify restores the replay state and reopens Mixer if the updater closed it.
+
+**Manual installation**
+Quit Clipify and Mixer from their tray menus, then run **Clipify-Setup-4.0.0-x64.exe**. Use this method if you already have a 4.0.0 preview. The MSI and its signature are for the built-in updater.
+
+### What's new
+
+- **Audio Tracks and editor** show color-coded level meters with smoother movement. Check each source while recording, then use mute, solo and volume controls while editing.
+- **Mixer** has clearer device selectors, channel controls, switches and a Back to Clipify shortcut. Mixer handles listening. The recorder's old Monitor and Personal mix controls have been removed to prevent double playback.
+- **Discord** videos stay on their normal route outside calls. The relay checks for both Chat playback and an active Discord microphone session. A call without an active input may leave the relay on standby. Keep Discord voice output set to Clipify (Chat).
+- **Playback recovery** restores Gaming and Chat if Steam Streaming Speakers takes over. Turn off recovery under Mixer → Devices if you use Steam Remote Play.
+- **Export & share** shows a scene from the finished clip. Drag the preview to share the MP4.
+- **Windows** notifications follow your theme and accent. Future in-app updates check that Mixer returns to the tray and retry launching it if needed.
+
 ## Clipify 3.5.6
 
 - **Mixer (experimental)** now sets Gaming as the Windows playback default and Chat as the communications default when routing is ready. This includes desktop sounds and notifications. The Windows microphone stays unchanged. To opt out, turn off **Use Gaming and Chat as Windows defaults** under **Mixer → Devices**. Pause routing or quit Mixer normally to restore previous available outputs.

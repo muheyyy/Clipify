@@ -295,18 +295,84 @@ fn set_default(id: &str, role: i32) -> Result<(), String> {
     }.ok().map_err(|e| e.to_string())
 }
 
-// Only owns playback roles changed by this Mixer session. Never reassert
-// over a manual selection while a session is active.
+// Windows does not tell us who changed a role. Limit recovery to the specific
+// Steam render device and leave all other manual choices alone.
+fn steam_speakers(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    n == "steam streaming speakers" || n.ends_with("(steam streaming speakers)")
+}
+
+#[derive(Default)]
+struct Drift {
+    pending: Option<(String, std::time::Instant)>,
+    attempted: Option<std::time::Instant>,
+    manual: bool,
+}
+
+impl Drift {
+    fn repair(&mut self, now: std::time::Instant, expected: &str, current: &str,
+              steam: bool, enabled: bool) -> bool {
+        use std::time::Duration;
+        if current == expected {
+            self.pending = None;
+            self.manual = false;
+            return false;
+        }
+        if !steam { self.manual = true; }
+        if !enabled || self.manual {
+            self.pending = None;
+            return false;
+        }
+        if self.pending.as_ref().is_none_or(|(id,_)| id != current) {
+            self.pending = Some((current.to_owned(),now));
+            return false;
+        }
+        if now.duration_since(self.pending.as_ref().unwrap().1) < Duration::from_secs(2)
+            || self.attempted.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
+            return false;
+        }
+        self.attempted = Some(now);
+        self.pending = None;
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Playback {
     applied: Option<[String; 3]>,
     previous: [Option<String>; 3],
+    drift: [Drift; 3],
 }
 
 impl Playback {
-    pub fn update(&mut self, outputs: Option<&[String; 3]>) -> Result<(),String> {
+    pub fn update(&mut self, outputs: Option<&[String; 3]>, devices: &[super::AudioDevice], enabled: bool) -> Result<(),String> {
         let target = outputs.map(|ids| [ids[0].clone(), ids[0].clone(), ids[1].clone()]);
-        if self.applied == target { return Ok(()); }
+        if self.applied == target {
+            let Some(ids) = target else {return Ok(())};
+            let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+                .map_err(|e| e.to_string())?;
+            let now = std::time::Instant::now();
+            let mut failed = false;
+            for (r, expected) in ids.iter().enumerate() {
+                let Some(current) = Defaults::id(&enumerator,r) else {
+                    self.drift[r].pending = None;
+                    continue;
+                };
+                let Some(device) = devices.iter().find(|d| d.kind=="render" && d.id==current) else {
+                    self.drift[r].pending = None;
+                    continue;
+                };
+                if !self.drift[r].repair(now,expected,&current,steam_speakers(&device.name),enabled) {continue;}
+                // Re-read just before writing in case a user switched during the scan.
+                if Defaults::id(&enumerator,r).as_ref()!=Some(&current) {continue;}
+                let ok = set_default(expected,r as i32).is_ok()
+                    && Defaults::id(&enumerator,r).as_ref()==Some(expected);
+                super::diagnostics::event(format!("Steam playback recovery role={r} verified={ok}"));
+                failed |= !ok;
+            }
+            return if failed {Err("Windows did not restore Clipify playback. Check Sound settings.".into())} else {Ok(())};
+        }
+        self.drift = Default::default();
         let defaults = Defaults::capture()?;
         self.change(target, |r| Defaults::id(&defaults.enumerator, r),
             |r, id| set_default(id, r as i32))
@@ -359,7 +425,7 @@ impl Playback {
 }
 impl Drop for Playback {
     fn drop(&mut self) {
-        if let Err(e) = self.update(None) { super::diagnostics::event(e); }
+        if let Err(e) = self.update(None, &[], false) { super::diagnostics::event(e); }
     }
 }
 
@@ -383,4 +449,35 @@ fn playback_ownership_and_rollback() {
     assert_eq!(current.borrow()[1],"manual");
     lease.change(None,read,write).unwrap();
     assert_eq!(*current.borrow(),["speaker","manual","calls"]);
+}
+
+#[test]
+fn steam_recovery_is_scoped_debounced_and_bounded() {
+    use std::time::{Instant,Duration};
+    let now = Instant::now();
+    let mut role = Drift::default();
+    let mut tick = |s, current: &str, enabled| role.repair(now + Duration::from_secs(s),
+        "chat", current, steam_speakers(current), enabled);
+    let steam = "Lautsprecher (Steam Streaming Speakers)";
+    assert!(!tick(0,steam,true));
+    assert!(!tick(1,steam,true));
+    assert!(tick(3,steam,true));
+    assert!(!tick(6,steam,true));
+    assert!(!tick(9,steam,true));
+    assert!(!tick(70,"chat",true));
+    assert!(!tick(71,steam,true));
+    assert!(!tick(74,"Headphones",true));
+    assert!(!tick(77,steam,true));
+    assert!(!tick(81,steam,true));
+    assert!(!tick(84,"chat",true));
+    assert!(!tick(85,steam,false));
+    assert!(!tick(90,steam,false));
+    assert!(!tick(91,steam,true));
+    assert!(tick(94,steam,true));
+    assert!(!steam_speakers("Steam Streaming Microphone"));
+    assert!(steam_speakers("Steam Streaming Speakers"));
+    assert!(steam_speakers("Speakers (Steam Streaming Speakers)"));
+    assert!(!steam_speakers("My Steam Streaming Speakers test"));
+    let cfg: super::voice::Settings=serde_json::from_str(r#"{"gate":false}"#).unwrap();
+    assert!(cfg.recover_steam && cfg.playback_defaults && !cfg.gate);
 }

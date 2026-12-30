@@ -1,5 +1,17 @@
 use super::setup::LABELS;
 use super::*;
+pub(super) use crate::audio_ui::toggle;
+fn db_slider(ui: &mut Ui, title: &str, value: &mut i32, range: std::ops::RangeInclusive<i32>) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.);
+        ui.label(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 90.).clamp(100., 230.);
+            themes::volume_slider(ui, Slider::new(value, range).suffix(" dB"));
+        });
+    });
+}
+
 fn tint(i: usize) -> Color32 {
     rgb(COLORS.get(i).copied().unwrap_or(ORANGE))
 }
@@ -90,8 +102,62 @@ fn app_icon(ctx: &Context, pid: u32) -> Option<TextureHandle> {
         image.map(|im| ctx.load_texture(format!("app-{pid}"), im, TextureOptions::LINEAR))
     }
 }
-fn meter(ui: &mut Ui, level: f32, col: Color32) {
-    ui.add(ProgressBar::new(level).desired_height(8.).fill(col));
+pub(super) fn device_picker(ui: &mut Ui, mic: bool, selected: &mut String, devices: &[AudioDevice]) {
+    let (label,id,hint,icon,color) = if mic {
+        ("Microphone","physical-mic","Choose an input",9,tint(3))
+    } else {
+        ("Headset","physical","Choose headphones or speakers",3,tint(1))
+    };
+    let (label_rect,_) = ui.allocate_exact_size(vec2(166.,40.),Sense::hover());
+    let icon_rect = Rect::from_center_size(label_rect.left_center()+vec2(17.,0.),Vec2::splat(34.));
+    gallery::glass(ui,icon_rect,10,false,Some(settings::surface(ui).lerp_to_gamma(color,0.15)));
+    settings::symbol(ui,icon,icon_rect.center(),readable(ui,color));
+    ui.painter().text(label_rect.left_center()+vec2(46.,0.),Align2::LEFT_CENTER,label,
+        FontId::new(15.,heading_family()),ui.visuals().strong_text_color());
+    let width = (ui.available_width()-192.).clamp(240.,680.);
+    let text=if selected.is_empty(){hint.to_string()} else {selected.clone()};
+    audio_ui::selector(ui,id,width,color,&text,|ui|{
+            if mic {
+                ui.selectable_value(selected,String::new(),"Disconnect microphone");
+            }
+            for d in devices {
+                if !d.name.to_lowercase().contains("clipify") {
+                    ui.selectable_value(selected,d.name.clone(),&d.name);
+                }
+            }
+    });
+}
+
+pub(super) fn channel_choices(ui: &mut Ui, layout: &mut layout::Layout) {
+    use layout::Layout::*;
+    ui.add_sized([166.,36.],Label::new(RichText::new("Playback channels").strong()));
+    let accent=ui.visuals().selection.bg_fill;
+    for choice in [Auto,Stereo,Surround51,Surround71] {
+        let (r,resp)=ui.allocate_exact_size(vec2(72.,34.),Sense::click());
+        if resp.clicked(){ *layout=choice; }
+        let selected=*layout==choice;
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton,ui.is_enabled(),selected,choice.label()));
+        let hover=resp.hovered() || resp.has_focus();
+        let base=settings::surface(ui);
+        let fill=if selected {accent} else {base.lerp_to_gamma(themes::volume_rail(themes::current(ui)),if hover {0.33} else {0.14})};
+        gallery::glass(ui,r,10,hover,Some(fill));
+        if hover || selected {
+            ui.painter().rect_stroke(r,10,Stroke::new(1_f32,if selected {contrast_ink(fill).gamma_multiply(0.42)} else {accent}),StrokeKind::Inside);
+        }
+        ui.painter().text(r.center(),Align2::CENTER_CENTER,choice.label(),FontId::new(13.,heading_family()),
+            if selected {contrast_ink(fill)} else {ui.visuals().strong_text_color()});
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+}
+
+fn meter(ui: &mut Ui, label: &str, level: f32, col: Color32) {
+    let (r,_) = ui.allocate_exact_size(vec2(ui.available_width(),54.),Sense::hover());
+    let base=settings::surface(ui);
+    gallery::glass(ui,r,10,false,Some(base.lerp_to_gamma(col,0.065)));
+    let p=ui.painter();
+    p.text(r.min+vec2(12.,16.),Align2::LEFT_CENTER,label,FontId::new(12.,heading_family()),readable(ui,col));
+    let rail=Rect::from_min_max(r.min+vec2(12.,31.),r.max-vec2(12.,13.));
+    audio_ui::level_bar(ui,rail,level,col);
 }
 fn fader(ui: &mut Ui, value: &mut i32, min: i32, max: i32, level: f32, col: Color32) {
     let (r, response) =
@@ -166,14 +232,14 @@ fn fader(ui: &mut Ui, value: &mut i32, min: i32, max: i32, level: f32, col: Colo
     }
     p.hline(x-21. ..=x+21., top, Stroke::new(1.5_f32, rgb(0x647189)));
 }
-pub(super) fn meter_level(peak: u32, previous: f32) -> f32 {
+pub(super) fn meter_level(peak: u32) -> f32 {
     (1. + (peak as f32 / 10000.).log10() / 3.)
         .clamp(0., 1.)
-        .max(previous - 0.08)
+
 }
 #[cfg(test)]
 pub(super) fn verify_media_meter(peak: u32) {
-    let level = meter_level(peak, 0.);
+    let level = meter_level(peak);
     assert!(level > 0.0);
     let ctx = Context::default();
     let rendered = ctx.run(RawInput::default(), |ctx| {
@@ -193,6 +259,7 @@ pub(super) fn verify_media_meter(peak: u32) {
 impl Preview {
     pub(super) fn meters(&mut self) {
         let v = &self.voice;
+        let now = Instant::now();
         for i in 0..5 {
             let n = match i {
                 3 => v.signal.swap(0, Relaxed),
@@ -202,7 +269,7 @@ impl Preview {
                     .as_ref()
                     .map_or(0, |(c, ..)| c.peak[i].swap(0, Relaxed)),
             };
-            self.levels[i] = meter_level(n, self.levels[i]);
+            self.levels[i] = self.meters[i].update(now, meter_level(n), self.host.is_some());
         }
     }
     pub(super) fn navigation(&mut self, ui: &mut Ui) {
@@ -215,10 +282,30 @@ impl Preview {
                     .size(21.),
             );
             ui.label(
-                RichText::new("Experimental")
+                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                     .size(12.)
                     .color(readable(ui, tint(3))),
             );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = "Back to Clipify";
+                let (rect, response) = ui.allocate_exact_size(vec2(150., 32.), Sense::click());
+                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                let accent = ui.visuals().selection.bg_fill;
+                let active = response.hovered() || response.has_focus();
+                let mix = if response.is_pointer_button_down_on() { 0.36 } else if active { 0.24 } else { 0.12 };
+                let fill = settings::surface(ui).lerp_to_gamma(accent, mix);
+                gallery::glass(ui, rect, 11, active, Some(fill));
+                ui.painter().rect_stroke(rect, 11, Stroke::new(1_f32,
+                    fill.lerp_to_gamma(accent, if active { 0.85 } else { 0.42 })), StrokeKind::Inside);
+                art::draw(ui, art::Icon::Back, rect.left_center() + vec2(18., 0.), readable(ui, accent));
+                ui.painter().text(rect.center() + vec2(9., 0.), Align2::CENTER_CENTER,
+                    label, FontId::new(13., heading_family()), ui.visuals().strong_text_color());
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if let Err(e) = shell::back_to_clipify() {
+                        self.message = format!("Could not open Clipify: {e}");
+                    }
+                }
+            });
         });
         ui.separator();
         ui.horizontal(|ui| {
@@ -306,7 +393,7 @@ impl Preview {
                 let enabled = self.plan.active || (self.host.is_some() && self.ready
                     && !self.resume_routes && self.snapshot.available && self.device_status.is_empty());
                 let mut active = self.plan.active;
-                ui.add_enabled_ui(enabled, |ui| settings::switch(ui, &mut active))
+                ui.add_enabled_ui(enabled, |ui| toggle(ui, &mut active, "", "", false))
                     .response.on_hover_text("Toggle automatic app routing. Turning it off restores previous app outputs.");
                 if active != self.plan.active {
                     self.plan.active = active;
@@ -373,7 +460,7 @@ impl Preview {
                                 .iter()
                                 .any(|id| self.snapshot.outputs.iter().any(|d| d.id == *id));
                         ui.horizontal(|ui| {
-                            if ui.button("Match Sonar outputs").clicked() {
+                            if art::text_button(ui,"Match Sonar outputs",false).clicked() {
                                 for (i, label) in NAMES.iter().enumerate() {
                                     if let Some(d) = self.snapshot.outputs.iter().find(|d| {
                                         let s = d.name.to_lowercase();
@@ -396,7 +483,7 @@ impl Preview {
                     });
                 } else if !self.plan.active {
                     ui.collapsing("Advanced", |ui| {
-                        if ui.button("Stop outputs").clicked() {
+                        if art::text_button(ui,"Stop outputs",false).clicked() {
                             self.stop_host();
                             self.plan.rules.outputs = self.last.clone();
                             self.message.clear();
@@ -561,38 +648,24 @@ impl Preview {
     fn mic_page(&mut self, ui: &mut Ui) {
         let v = &self.voice;
         let active = self.host.is_some() && v.connected.load(Relaxed);
-        card(ui, |ui| {
+        gallery::channel_card(ui, ui.visuals().selection.bg_fill, false, false, |ui| {
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [144., 32.],
-                    Label::new(RichText::new("Microphone").strong()),
-                );
-                ComboBox::from_id_salt("physical-mic")
-                    .width(420.)
-                    .truncate()
-                    .selected_text(if self.processing.input.is_empty() {
-                        "Choose an input"
-                    } else {
-                        &self.processing.input
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.processing.input,
-                            String::new(),
-                            "Disconnect microphone",
-                        );
-                        for device in &self.snapshot.inputs {
-                            if !device.name.to_lowercase().contains("clipify") {
-                                ui.selectable_value(
-                                    &mut self.processing.input,
-                                    device.name.clone(),
-                                    &device.name,
-                                );
-                            }
-                        }
-                    });
+                device_picker(ui, true, &mut self.processing.input, &self.snapshot.inputs);
                 let mute = v.mute.load(Relaxed);
-                if ui.button(if mute { "Unmute" } else { "Mute" }).clicked() {
+                let (r,response)=ui.allocate_exact_size(vec2(135.,38.),Sense::click());
+                let hover=response.hovered() || response.has_focus();
+                let color=if mute {rgb(0xff596c)} else {tint(2)};
+                let fill=settings::surface(ui).lerp_to_gamma(color, if hover {0.25} else {0.12});
+                gallery::glass(ui,r,11,hover,Some(fill));
+                ui.painter().rect_stroke(r,11,Stroke::new(1_f32,fill.lerp_to_gamma(color,0.55)),StrokeKind::Inside);
+                let ink=readable(ui,color);
+                let o=r.left_center()+vec2(22.,0.);
+                settings::symbol(ui,9,o,ink);
+                if mute { ui.painter().line_segment([o+vec2(-8.,-8.),o+vec2(8.,8.)],Stroke::new(2_f32,ink)); }
+                let label=if mute {"Unmute"} else {"Mute"};
+                ui.painter().text(r.center()+vec2(7.,0.),Align2::CENTER_CENTER,label,FontId::new(13.,heading_family()),ui.visuals().strong_text_color());
+                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(),label));
+                if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if mute {"Microphone muted"} else {"Mute microphone"}).clicked() {
                     v.mute.store(!mute, Relaxed);
                     v.test.store(0, Relaxed);
                 }
@@ -606,31 +679,35 @@ impl Preview {
                 ui.colored_label(readable(ui, rgb(ORANGE)), v.error.lock().as_str());
             }
             ui.columns(2, |cols| {
-                note(&mut cols[0], "Input");
-                meter(&mut cols[0], self.levels[4], rgb(0x64acf8));
-                note(&mut cols[1], "After effects");
-                meter(&mut cols[1], self.levels[3], tint(3));
+                meter(&mut cols[0], "Input", self.levels[4], rgb(0x64acf8));
+                meter(&mut cols[1], "After effects", self.levels[3], tint(3));
             });
         });
         ui.columns(2, |cols| {
-            card(&mut cols[0], |ui| {
+            let accent = cols[0].visuals().selection.bg_fill;
+            gallery::channel_card(&mut cols[0], accent, false, false, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
                 ui.heading("Voice effects");
-                ui.add(
-                    Slider::new(&mut self.processing.gain, -20..=20)
-                        .suffix(" dB")
-                        .text("Gain"),
+                db_slider(ui, "Gain", &mut self.processing.gain, -20..=20);
+                toggle(
+                    ui,
+                    &mut self.processing.denoise,
+                    "AI noise suppression",
+                    "",
+                    true,
                 );
-                ui.checkbox(&mut self.processing.denoise, "AI noise suppression");
-                ui.checkbox(&mut self.processing.gate, "Noise gate");
-                ui.add_enabled(
-                    self.processing.gate,
-                    Slider::new(&mut self.processing.threshold, -80..=-10)
-                        .suffix(" dB")
-                        .text("Open threshold"),
-                );
-                ui.checkbox(&mut self.processing.compress, "Compressor");
+                toggle(ui, &mut self.processing.gate, "Noise gate", "", true);
+                ui.add_enabled_ui(self.processing.gate, |ui| {
+                    db_slider(
+                        ui,
+                        "Open threshold",
+                        &mut self.processing.threshold,
+                        -80..=-10,
+                    );
+                });
+                toggle(ui, &mut self.processing.compress, "Compressor", "", true);
             });
-            card(&mut cols[1], |ui| {
+            gallery::channel_card(&mut cols[1], accent, false, false, |ui| {
                 ui.heading("Mic test");
                 note(ui, "Speak for 4 seconds to hear your processed voice.");
                 let phase = v.test.load(Relaxed);
@@ -649,7 +726,7 @@ impl Preview {
                             "Listening…"
                         },
                     );
-                    if ui.button("Cancel test").clicked() {
+                    if art::text_button(ui,"Cancel test",false).clicked() {
                         v.test.store(0, Relaxed);
                     }
                 }
@@ -671,84 +748,53 @@ impl Preview {
         if let Some(msg) = &self.snapshot.video_error {
             return Some(msg.clone());
         }
-        let discord = |exe: &str| setup::DISCORD.iter().any(|d| exe.eq_ignore_ascii_case(d));
-        if self.plan.video_pid == 0
-            && self
-                .snapshot
-                .apps
-                .iter()
-                .any(|a| discord(&a.exe) && category(&a.exe, &self.plan.rules) == Some(1))
-        {
-            return Some("No active Discord audio on Chat. In a call? Select Clipify (Chat) under Discord → Voice & Video → Output Device.".into());
-        }
         None
     }
     fn echo_guard(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
-            ui.checkbox(&mut self.processing.playback_defaults, "Use Gaming and Chat as Windows defaults");
-            note(ui, "Gaming receives default audio, including notifications. Chat receives calls. Your Windows microphone stays unchanged.");
-            note(ui, "Turn this off or quit Mixer to restore previous outputs. Apps with their own device selected may bypass Mixer.");
-        });
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.processing.echo_guard, "Discord Echo Guard");
-                note(
-                    ui,
-                    if !self.processing.echo_guard {
-                        "Off"
-                    } else if self.host.is_none() {
-                        "Start mixer outputs"
-                    } else {
-                        match self.voice.echo_status.load(Relaxed) {
-                            1 => "Active",
-                            2 => "Checking devices…",
-                            _ => "Waiting for Discord",
-                        }
-                    },
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled(
-                    self.processing.echo_guard,
-                    Checkbox::new(&mut self.processing.discord_video, "Discord video relay"),
-                );
-                if self.processing.discord_video {
-                    let active = self
-                        .host
-                        .as_ref()
-                        .is_some_and(|(c, ..)| c.video.playing.load(Relaxed));
-                    note(
-                        ui,
-                        if !self.processing.echo_guard {
-                            "Enable Echo Guard"
-                        } else if !self.plan.active {
-                            "Routing paused"
-                        } else if self.relay_warning().is_some() {
-                            "Paused"
-                        } else if active {
-                            "Video → Media"
-                        } else if self.plan.video_pid != 0
-                            && self.snapshot.routed_video_pid == self.plan.video_pid
-                        {
-                            "Ready"
-                        } else if self.plan.video_pid != 0 {
-                            "Checking app route"
-                        } else {
-                            "Waiting for Discord on Chat"
-                        },
-                    );
+        let accent = ui.visuals().selection.bg_fill;
+        ui.add_space(4.);
+        ui.columns(2, |cols| {
+            gallery::channel_card(&mut cols[0], accent, false, false, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.heading("Windows playback");
+                toggle(ui, &mut self.processing.playback_defaults, "Use Gaming and Chat as defaults",
+                    "Gaming handles system sound. Chat handles calls. Your microphone stays unchanged.", true)
+                    .on_hover_text("Turn this off or quit Mixer to restore previous outputs. Apps with an explicit output can bypass Mixer.");
+                if self.processing.playback_defaults {
+                    toggle(ui, &mut self.processing.recover_steam, "Recover playback after Steam takes over",
+                        "Restores Clipify if Steam Streaming Speakers becomes the default. Turn off for Steam Remote Play.", true);
                 }
             });
-            if self.processing.discord_video {
-                note(ui,"Set Discord to Auto or Chat in Apps. In Discord, select Clipify (Chat) explicitly for calls. Other Discord sounds also go to Media.");
-            }
-            ui.horizontal_wrapped(|ui|{
-                note(ui,"Discord output");
-                ui.colored_label(readable(ui,tint(1)),"Clipify (Chat)");
-                ui.add_space(16.);
-                note(ui,"Discord input");
-                ui.colored_label(readable(ui,tint(3)),"Clipify (Microphone)");
-            }).response.on_hover_text("Echo Guard mutes Discord’s direct headset session. Send games and music through Gaming or Media to include them in a stream.");
+            gallery::channel_card(&mut cols[1], accent, false, false, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.heading("Discord");
+                let guard = if !self.processing.echo_guard { "Prevent voices from echoing in screen shares." }
+                    else if self.host.is_none() { "Start mixer outputs" }
+                    else { match self.voice.echo_status.load(Relaxed) {
+                        1 => "Active", 2 => "Checking devices…", _ => "Waiting for Discord",
+                    }};
+                toggle(ui, &mut self.processing.echo_guard, "Echo Guard", guard, true)
+                    .on_hover_text("Echo Guard mutes Discord’s direct headset session. Send games and music through Gaming or Media to include them in a stream.");
+                let relay = if !self.processing.echo_guard { "Enable Echo Guard to use the relay." }
+                    else if !self.processing.discord_video { "Send Discord videos to Media during calls." }
+                    else if !self.plan.active { "Routing paused" }
+                    else if self.relay_warning().is_some() { "Paused" }
+                    else if self.host.as_ref().is_some_and(|(c,..)| c.video.playing.load(Relaxed)) { "Video → Media" }
+                    else if self.plan.video_pid == 0 { "Standby" }
+                    else if self.snapshot.routed_video_pid == self.plan.video_pid { "Ready" }
+                    else { "Checking app route" };
+                ui.add_enabled_ui(self.processing.echo_guard, |ui| {
+                    toggle(ui, &mut self.processing.discord_video, "Video relay", relay, true)
+                        .on_hover_text("Set Discord to Auto or Chat in Apps. Select Clipify (Chat) explicitly for calls in Discord. The relay sends other Discord sounds to Media during calls.");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    note(ui,"Output");
+                    ui.colored_label(readable(ui,tint(1)),"Clipify (Chat)");
+                    ui.add_space(8.);
+                    note(ui,"Input");
+                    ui.colored_label(readable(ui,tint(3)),"Clipify (Microphone)");
+                });
+            });
         });
     }
 }
@@ -760,9 +806,16 @@ fn mixer_layout_fits_minimum_width() {
     let mut app = Preview::new(false);
     app.plan.rules.overrides.clear();
     app.plan.rules.overrides.insert("discord.exe".into(), 1);
-    app.output = "Headphones".into();
-    app.processing.input = "Microphone".into();
-    for theme in [themes::Theme::Slate, themes::Theme::Light] {
+    app.output = "Headphones (Arctis Nova 7 Gen 2)".repeat(5);
+    app.processing.input = "Microphone (Elgato Wave:3)".repeat(6);
+    for theme in [
+        themes::Theme::Slate,
+        themes::Theme::Light,
+        themes::Theme::Oled,
+        themes::Theme::Midnight,
+        themes::Theme::Aurora,
+        themes::Theme::Sunset,
+    ] {
         app.appearance.value.theme = theme;
         app.appearance.value.apply(&ctx);
         for (page, driver) in [(1, false), (0, true), (1, true), (2, true)] {
@@ -795,5 +848,32 @@ fn mixer_layout_fits_minimum_width() {
                 },
             );
         }
+    }
+}
+
+#[test]
+fn mixer_switch_accepts_label_and_thumb_clicks_and_respects_disabled() {
+    let ctx = Context::default();
+    setup_fonts(&ctx);
+    let mut value = false;
+    for (x,enabled,expected) in [(40.,true,true),(375.,false,true),(375.,true,false)] {
+        let pos = pos2(x,26.);
+        for pressed in [false,true,false] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO,vec2(410.,100.))),
+                events: vec![eframe::egui::Event::PointerMoved(pos),eframe::egui::Event::PointerButton {
+                    pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default(),
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        toggle(ui,&mut value,"Noise gate","",true);
+                    });
+                });
+            });
+        }
+        assert_eq!(value,expected);
     }
 }

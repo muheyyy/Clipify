@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod art;
+mod audio_ui;
 mod chrome;
 mod idle;
 mod mixer;
@@ -720,8 +721,14 @@ fn main() -> eframe::Result {
             let mut mixer_setup=mixer::setup::Setup::default();
             mixer_setup.offer=offer_mixer;
             mixer_setup.launched=safe;
-            if !safe && !p.streammix.opted_in && std::env::args_os().any(|a|a=="--restore-mixer"){
-                if let Err(e)=mixer::setup::launch(){log(&e);}
+            // Older update helpers also pass this flag. Restore even if the
+            // user normally launches Mixer manually, without changing that preference.
+            if !safe && std::env::args_os().any(|a| a == "--restore-mixer") {
+                mixer_setup.launched = mixer::setup::shell_running() || match mixer::setup::launch() {
+                    Ok(()) => true,
+                    Err(e) => { log(&format!("Mixer restore failed: {e}")); false }
+                };
+                mixer_setup.refresh_devices();
             }
             let mut a = App {
                 mixer_setup,
@@ -1281,6 +1288,7 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        feedback::set_appearance(themes::Appearance::from_pref(&self.p));
         if self.caption_light != Some(self.p.theme) && shell::theme_caption(frame, self.p.theme) {
             self.caption_light = Some(self.p.theme);
         }
@@ -1438,44 +1446,50 @@ impl eframe::App for App {
         }
         themes::Appearance::from_pref(&self.p).apply(ctx);
         let de = self.p.de;
-        TopBottomPanel::top("bar")
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(10, 0))
-                    .fill(self.p.theme.bar()),
-            )
-            .exact_height(if self.editor.is_some() && !self.settings { 38. } else { 46. })
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if self.recording && ui.button(RichText::new("■ REC").color(rgb(0xff5366))).on_hover_text(if de {"Stoppen und speichern"} else {"Stop and save"}).clicked() {
-                        self.recording = false;
-                        let _ = self.tx.send(Job::Record(false));
-                    }
-                    if self.editor.is_some() && !self.settings && ui.button(if de {"Einstellungen"} else {"Settings"}).clicked() {
-                        self.settings = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.updates.badge(ui, de);
-                        if settings::tool(ui, 4, false, if de { "Tastenkürzel" } else { "Hotkeys" })
-                        {
+        let library_open = !self.settings && self.editor.is_none();
+        if !library_open || self.recording || self.updates.badge_label(de).is_some() {
+            TopBottomPanel::top("bar")
+                .frame(
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(10, 0))
+                        .fill(self.p.theme.bar()),
+                )
+                .exact_height(if self.editor.is_some() && !self.settings { 38. } else { 46. })
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if self.recording && ui.button(RichText::new("■ REC").color(rgb(0xff5366))).on_hover_text(if de {"Stoppen und speichern"} else {"Stop and save"}).clicked() {
+                            self.recording = false;
+                            let _ = self.tx.send(Job::Record(false));
+                        }
+                        if self.editor.is_some() && !self.settings && art::text_button(ui,if de {"Einstellungen"} else {"Settings"}, false).clicked() {
                             self.settings = true;
-                            self.section = 4;
                         }
-                        if settings::tool(
-                            ui,
-                            9,
-                            self.p.mute,
-                            if de {
-                                "Mikrofon umschalten"
-                            } else {
-                                "Toggle microphone"
-                            },
-                        ) {
-                            self.p.mute = !self.p.mute;
-                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            self.updates.badge(ui, de);
+                            if library_open {
+                                return;
+                            }
+                            if settings::tool(ui, 4, false, if de { "Tastenkürzel" } else { "Hotkeys" })
+                            {
+                                self.settings = true;
+                                self.section = 4;
+                            }
+                            if settings::tool(
+                                ui,
+                                9,
+                                self.p.mute,
+                                if de {
+                                    "Mikrofon umschalten"
+                                } else {
+                                    "Toggle microphone"
+                                },
+                            ) {
+                                self.p.mute = !self.p.mute;
+                            }
+                        });
                     });
                 });
-            });
+        }
         if !self.notice.is_empty() {
             TopBottomPanel::bottom("notice").show(ctx, |ui| {
                 ui.horizontal(|ui| {

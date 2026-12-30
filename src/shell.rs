@@ -14,6 +14,26 @@ const OWNER: PCWSTR = w!("Clipify.Native.Tray.Test");
 #[cfg(not(test))]
 const OWNER: PCWSTR = w!("Clipify.Native.Tray.030");
 
+// Called from a foreground Mixer click. Let the recorder restore itself
+// even when its only visible entry is the tray icon.
+pub fn back_to_clipify() -> std::result::Result<(), String> {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("STATIC"), OWNER) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+            return PostMessageW(hwnd, SHOW, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string());
+        }
+    }
+    let mut exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("clipify-mixer-preview")) {
+        exe.set_file_name("clipify-native.exe");
+    }
+    std::process::Command::new(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn existing() -> bool {
     unsafe {
         if let Ok(h) = FindWindowW(w!("STATIC"), OWNER) {
@@ -58,6 +78,15 @@ const MIXER_OWNER: PCWSTR = w!("Clipify.StreamMix.Tray");
 const MIXER_OWNER: PCWSTR = w!("Clipify.StreamMix.Tray.Test");
 const UPDATE_QUIT:u32=WM_APP+14;
 
+pub fn mixer_pid() -> Option<u32> {
+    unsafe {
+        let hwnd = FindWindowW(w!("STATIC"), MIXER_OWNER).ok()?;
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+}
+
 #[test]
 fn mixer_update_shutdown(){
     use std::{process::Command,time::Duration};
@@ -78,6 +107,12 @@ fn mixer_update_shutdown(){
     assert!(child.wait().unwrap().success());
     assert_eq!(stopped,Ok(true));
     assert_eq!(stop_mixer_for_update(),Ok(false));
+    let mut replacement = Command::new(std::env::current_exe().unwrap());
+    replacement.args(["--exact","shell::mixer_update_shutdown"])
+        .env("CLIPIFY_TEST_UPDATE_TRAY","yes");
+    let new_pid = super::updates::start_mixer_and_wait(&mut replacement).unwrap();
+    assert_eq!(mixer_pid(), Some(new_pid));
+    assert_eq!(stop_mixer_for_update(), Ok(true));
 }
 
 pub fn stop_mixer_for_update() -> std::result::Result<bool,String> {
@@ -265,7 +300,7 @@ fn start_tray(out: Sender<Event>, ctx: Context, jobs: Option<Sender<super::Job>>
             .unwrap_or_default(),
             ..Default::default()
         };
-        let tip=if mixer{"Clipify Mixer · Experimental"}else{"Clipify"};
+        let tip=if mixer{"Clipify Mixer"}else{"Clipify"};
         for (i, v) in tip.encode_utf16().enumerate() {
             icon.szTip[i] = v;
         }

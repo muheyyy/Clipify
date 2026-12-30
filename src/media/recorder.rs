@@ -145,7 +145,7 @@ pub struct RecorderConfig {
     pub display_name: Option<String>,
     /// One entry per MP4 audio track (system, mic, specific apps…).
     pub audio_tracks: Vec<crate::media::audio::TrackSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub monitor_output_device_id: String,
     pub output_dir: PathBuf,
     /// Per-game subfolder the next flush lands in (None = output root).

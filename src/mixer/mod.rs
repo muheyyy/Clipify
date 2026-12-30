@@ -204,6 +204,7 @@ struct Preview {
     voice: Arc<voice::Voice>,
     processing: voice::Settings,
     levels: [f32; 5],
+    meters: [audio_ui::Meter; 5],
     resume_routes: bool,
     worker: Option<(Sender<Plan>, Receiver<Snapshot>, thread::JoinHandle<()>)>,
     plan: Plan,
@@ -251,6 +252,7 @@ impl Preview {
             quit: false,
             library: Default::default(),
             levels: [0.; 5],
+            meters: Default::default(),
             resume_routes: false,
             icons: Default::default(),
             muted: [false; 3],
@@ -262,6 +264,7 @@ impl Preview {
             worker: live.then(routing::launch),
             plan: Plan {
                 playback_defaults: false,
+                recover_steam: false,
                 rules,
                 active: false,
                 video_pid: 0,
@@ -320,7 +323,7 @@ fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 fn note(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).size(12.).color(settings::muted(ui)));
 }
-fn contrast_ink(accent: Color32) -> Color32 {
+pub(super) fn contrast_ink(accent: Color32) -> Color32 {
     if Rgba::from(accent).intensity() > 0.18 {
         Color32::BLACK
     } else {
@@ -328,14 +331,7 @@ fn contrast_ink(accent: Color32) -> Color32 {
     }
 }
 fn action(ui: &mut Ui, s: &str) -> bool {
-    let accent = ui.visuals().selection.bg_fill;
-    let ink = contrast_ink(accent);
-    ui.add(
-        Button::new(RichText::new(s).color(ink).strong())
-            .fill(accent)
-            .min_size(vec2(0., 32.)),
-    )
-    .clicked()
+    art::text_button(ui, s, true).clicked()
 }
 impl Preview {
     fn start_host(&mut self) {
@@ -382,6 +378,7 @@ impl Preview {
     fn refresh(&self) {
         if let Some((tx, ..)) = &self.worker {
             let mut plan = self.plan.clone();
+            plan.recover_steam = self.processing.recover_steam;
             plan.playback_defaults = self.processing.playback_defaults && self.ready
                 && self.host.as_ref().is_some_and(|(c,_,_)|
                     !c.stop.load(Relaxed) && c.ticks.load(Relaxed) > 0);
@@ -586,7 +583,7 @@ impl Preview {
         }
     }
     fn driver(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
+        gallery::channel_card(ui, ui.visuals().selection.bg_fill, false, false, |ui| {
             if !self.snapshot.driver {
                 ui.heading("Set up Clipify Mixer");
                 ui.horizontal(|ui| {
@@ -622,31 +619,15 @@ impl Preview {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.set_min_width(150.);
-                    ui.add_sized([144., 32.], Label::new(RichText::new("Headset").strong()));
-                    ComboBox::from_id_salt("physical")
-                        .width(420.)
-                        .truncate()
-                        .selected_text(if self.output.is_empty() {
-                            "Choose headphones or speakers"
-                        } else {
-                            &self.output
-                        })
-                        .show_ui(ui, |ui| {
-                            for d in &self.snapshot.outputs {
-                                if !d.name.to_lowercase().contains("clipify") {
-                                    ui.selectable_value(&mut self.output, d.name.clone(), &d.name);
-                                }
-                            }
-                        });
-                    if self.recovery.next.is_some() && ui.button("Cancel retry").clicked() {
+                    console::device_picker(ui, false, &mut self.output, &self.snapshot.outputs);
+                    if self.recovery.next.is_some() && art::text_button(ui,"Cancel retry",false).clicked() {
                         self.recovery = Recovery::default();
                         self.message = "Automatic reconnect cancelled.".into();
                     }
                     if self.host.is_none()
                         && self.output.is_empty()
                         && !self.plan.active
-                        && ui.button("Use Windows defaults").clicked()
+                        && art::text_button(ui,"Use Windows defaults",false).clicked()
                     {
                         self.processing.output.clear();
                         self.processing.input.clear();
@@ -656,21 +637,14 @@ impl Preview {
                     if self.host.is_none()
                         && !self.output.is_empty()
                         && !self.plan.active
-                        && ui.button("Connect").clicked()
+                        && art::text_button(ui,"Connect",false).clicked()
                     {
                         self.start_host();
                     }
                 });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    use layout::Layout::*;
-                    ui.add_sized(
-                        [144., 32.],
-                        Label::new(RichText::new("Playback channels").strong()),
-                    );
-                    for choice in [Auto, Stereo, Surround51, Surround71] {
-                        ui.selectable_value(&mut self.processing.layout, choice, choice.label());
-                    }
+                    console::channel_choices(ui, &mut self.processing.layout);
                     if let Some((c, ..)) = &self.host {
                         let n = c.width.load(Relaxed) as usize;
                         if n != 0 {
@@ -748,8 +722,8 @@ impl Preview {
                 ui.add(TextEdit::singleline(&mut self.filter).hint_text("Search apps").desired_width(240.));
                 self.library.toggle(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if ui.button("Refresh").clicked(){self.refresh()}
-                    ui.checkbox(&mut self.plan.rules.auto,"Auto-assign").on_hover_text("Games → Gaming, voice → Chat, browsers and music → Media. Other apps keep their Windows output.");
+                    if art::text_button(ui,"Refresh",false).clicked(){self.refresh()}
+                    console::toggle(ui,&mut self.plan.rules.auto,"Auto-assign","",false).on_hover_text("Games → Gaming, voice → Chat, browsers and music → Media. Other apps keep their Windows output.");
                 });
             });
             self.library.show(ui, &mut self.plan.rules);
@@ -946,7 +920,7 @@ impl Preview {
         }
 
         ctx.request_repaint_after(Duration::from_millis(if self.host.is_some() {
-            80
+            if self.panel != 2 && self.levels.iter().any(|v| *v > 0.) { 33 } else { 80 }
         } else {
             500
         }));
@@ -997,7 +971,7 @@ impl Preview {
  ui.label("Matching apps will use these outputs. Some apps may need to restart.");
  note(ui,"Stop routing to restore previous settings. Reopen closed apps to finish restoring them.");
  for(i,id)in self.plan.rules.outputs.iter().enumerate(){if let Some(d)=self.snapshot.outputs.iter().find(|d|d.id==*id){ui.colored_label(readable(ui,rgb(COLORS[i])),format!("{}  →  {}",NAMES[i],d.name));}}
- ui.horizontal(|ui|{if ui.button("Cancel").clicked(){self.confirm_routes=false}if action(ui,"Apply routes"){self.plan.active=true;self.confirm_routes=false;}});
+ ui.horizontal(|ui|{if art::text_button(ui,"Cancel",false).clicked(){self.confirm_routes=false}if action(ui,"Apply routes"){self.plan.active=true;self.confirm_routes=false;}});
  });
         }
         if self.volumes != previous_levels {
@@ -1027,7 +1001,7 @@ impl Preview {
                 }
             }
         }
-        if before.playback_defaults != self.processing.playback_defaults {
+        if before.playback_defaults != self.processing.playback_defaults || before.recover_steam != self.processing.recover_steam {
             self.refresh();
         }
         if self.processing != before {
@@ -1062,7 +1036,7 @@ pub fn preview() -> eframe::Result {
         }
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::*;
-            if let Ok(hwnd) = FindWindowW(None, windows::core::w!("Clipify Mixer · Preview")) {
+            if let Ok(hwnd) = FindWindowW(None, windows::core::w!("Clipify Mixer")) {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
             }
@@ -1082,7 +1056,7 @@ pub fn preview() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Clipify Mixer · Preview",
+        "Clipify Mixer",
         opts,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);

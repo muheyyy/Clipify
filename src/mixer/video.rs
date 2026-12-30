@@ -62,7 +62,56 @@ impl Feed {
     }
 }
 
+// Discord attachments can open Chat by themselves. Check Windows session
+// metadata only, never audio samples, for a second sign of a call. Discord
+// can use separate renderer processes for voice input and playback.
+fn using_input(enumerator: &IMMDeviceEnumerator, client: &str) -> bool {
+    unsafe {
+        let Ok(endpoints) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
+            return false;
+        };
+        (0..endpoints.GetCount().unwrap_or_default()).any(|i| {
+            let Ok(sessions) = endpoints
+                .Item(i)
+                .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                .and_then(|manager| echo::sessions(&manager))
+            else {
+                return false;
+            };
+            sessions
+                .iter()
+                .any(|(pid, _)| echo::discord_exe(*pid) == Some(client))
+        })
+    }
+}
+
+#[derive(Default)]
+struct CallCheck {
+    last: Option<(u32, Instant, bool)>,
+}
+impl CallCheck {
+    fn voice_pid(&mut self, now: Instant, pid: u32, probe: impl FnOnce() -> bool) -> u32 {
+        if pid == 0 {
+            self.last = None;
+            return 0;
+        }
+        if let Some((old, checked, present)) = self.last {
+            if old == pid && now.duration_since(checked) < Duration::from_millis(750) {
+                return if present { pid } else { 0 };
+            }
+        }
+        let present = probe();
+        self.last = Some((pid, now, present));
+        if present {
+            pid
+        } else {
+            0
+        }
+    }
+}
+
 struct Devices {
+    enumerator: IMMDeviceEnumerator,
     chat: IAudioSessionManager2,
     video: IAudioSessionManager2,
     media: String,
@@ -90,6 +139,7 @@ impl Devices {
             chat: manager(1)?,
             video: manager(4)?,
             media: find(2)?.name.clone(),
+            enumerator: e,
         })
     }
     fn active(&self) -> Result<(u32, bool), String> {
@@ -192,6 +242,7 @@ pub struct Relay {
     output: Option<cpal::Stream>,
     retry: Option<Instant>,
     link: Link,
+    call: CallCheck,
     last_callback: Option<(u32, Instant)>,
 }
 impl Relay {
@@ -213,6 +264,7 @@ impl Relay {
             self.output = None;
             self.devices = None;
             self.link = Link::default();
+            self.call = CallCheck::default();
             self.last_callback = None;
             *feed.warning.lock() = Some(match e.as_str() {
                 "Multiple Discord clients on Chat" => {
@@ -239,7 +291,10 @@ impl Relay {
         }
         *feed.warning.lock() = None;
         let now = Instant::now();
-        let (pid, confirmed) = self.link.observe(now, pid, feed.routed.load(Acquire));
+        let voice = self.call.voice_pid(now, pid, || {
+            echo::discord_exe(pid).is_some_and(|client| using_input(&d.enumerator, client))
+        });
+        let (pid, confirmed) = self.link.observe(now, voice, feed.routed.load(Acquire));
         if pid == 0 {
             self.last_callback = None;
             feed.permit(false);
@@ -321,4 +376,34 @@ fn stereo_relay_front_only_without_losing_frames() {
             assert!(frame[2..].iter().all(|v| *v == 0.));
         }
     }
+}
+
+#[test]
+fn discord_playback_without_call_never_switches_after_cooldown() {
+    let start = Instant::now();
+    let mut call = CallCheck::default();
+    let mut link = Link::default();
+    let mut probes = 0;
+    for step in 0..400 {
+        let now = start + Duration::from_millis(step * 100);
+        let voice = call.voice_pid(now, 12, || {
+            probes += 1;
+            false
+        });
+        assert_eq!(link.observe(now, voice, 0), (0, false));
+    }
+    assert!(probes <= 51);
+    // A real call can start in the same process, then end during a video.
+    let mut step = |ms, input, routed| {
+        let now = start + Duration::from_millis(ms);
+        let voice = call.voice_pid(now, 12, || input);
+        link.observe(now, voice, routed)
+    };
+    assert_eq!(step(40000, true, 0), (0, false));
+    assert_eq!(step(40900, true, 0), (12, false));
+    assert_eq!(step(41000, true, 12), (12, false));
+    assert_eq!(step(41700, true, 12), (12, true));
+    assert_eq!(step(42600, false, 12), (0, false));
+    assert_eq!(step(60900, false, 0), (0, false));
+    assert_eq!(step(61900, false, 0), (0, false));
 }

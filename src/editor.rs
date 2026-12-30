@@ -183,6 +183,9 @@ pub fn icon(ui: &mut Ui, i: usize) -> Response {
     }
     res
 }
+pub(super) fn track_color(name: &str, map: &HashMap<String, usize>) -> Color32 {
+    color(map.get(name).copied().unwrap_or_else(|| kind(name)))
+}
 pub fn picker(ui: &mut Ui, name: &str, map: &mut HashMap<String, usize>) {
     let i = map.get(name).copied().unwrap_or_else(|| kind(name));
     if icon(ui, i).on_hover_text("Change icon").clicked() {
@@ -236,12 +239,13 @@ impl Source for Mix {
         None
     }
 }
+mod export_panel;
 enum Msg {
     Audio(Vec<mixdown::PreviewAudio>),
 
     Error(String),
     Progress(f32),
-    Ready(PathBuf, f32),
+    Ready(PathBuf, f32, Option<export_panel::Scene>),
 }
 pub struct Editor {
     clip: ClipMetadata,
@@ -250,6 +254,7 @@ pub struct Editor {
     clock: Arc<Mutex<Clock>>,
     sound: Option<(Sink, OutputStream)>,
     last: Instant,
+    meters: [audio_ui::Meter; 6],
     seek: Sender<f32>,
     frame: Option<TextureHandle>,
     latest: Arc<Mutex<Option<ColorImage>>>,
@@ -260,7 +265,7 @@ pub struct Editor {
     share: bool,
     size: u64,
     progress: Option<f32>,
-    result: Option<(PathBuf, f32)>,
+    result: Option<(PathBuf, f32, Option<(TextureHandle, image::RgbaImage)>)>,
     error: String,
     dirty: bool,
     drag: i32,
@@ -424,6 +429,7 @@ impl Editor {
             sound: None,
             solo: None,
             last: Instant::now(),
+        meters: Default::default(),
             tx,
             rx,
             seek,
@@ -531,7 +537,7 @@ impl Editor {
         }
     }
 
-    fn track_row(&mut self, ui: &mut Ui, i: usize, de: bool) {
+    fn track_row(&mut self, ui: &mut Ui, i: usize, de: bool, level: f32) {
         let t = |a,b| if de {b} else {a};
         ui.push_id(i, |ui| {
             let e = &mut self.edit;
@@ -550,23 +556,19 @@ impl Editor {
                     e.icons[i] = (e.icons[i] + 1) % 5;
                     self.dirty = true;
                 }
-                let width = (ui.available_width() * 0.29).min(190.);
-                ui.add_sized(
-                    [width, 26.],
-                    Label::new(RichText::new(&e.names[i]).strong().color(col))
-                        .halign(Align::Min)
-                        .truncate(),
-                )
-                .on_hover_text(&e.names[i]);
-                self.dirty |= ui
-                    .toggle_value(&mut e.muted[i], "M")
-                    .on_hover_text(t("Mute", "Stumm"))
-                    .changed();
-                if ui
-                    .selectable_label(self.solo == Some(i), "S")
-                    .on_hover_text("Solo")
-                    .clicked()
-                {
+                let width = (ui.available_width() * 0.31).min(210.);
+                let (r, name) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
+                let text = ui.painter().layout_no_wrap(e.names[i].clone(), FontId::new(12.,heading_family()), col);
+                let label = Rect::from_min_size(r.min,vec2(width,17.));
+                ui.painter().with_clip_rect(label).galley(label.left_center()-vec2(0.,text.size().y*0.5),text,col);
+                name.on_hover_text(&e.names[i]);
+                let rail = Rect::from_min_size(r.min+vec2(0.,19.),vec2(width,8.));
+                audio_ui::level_bar(ui,rail,level,col);
+                if audio_ui::mix_button(ui,"M",t("Mute","Stumm"),e.muted[i],rgb(0xff6565)) {
+                    e.muted[i] = !e.muted[i];
+                    self.dirty = true;
+                }
+                if audio_ui::mix_button(ui,"S","Solo",self.solo==Some(i),col) {
                     self.solo = (self.solo != Some(i)).then_some(i);
                 }
                 ui.spacing_mut().slider_width =
@@ -656,8 +658,9 @@ impl Editor {
                     self.progress = None;
                 }
                 Msg::Progress(v) => self.progress = Some(v),
-                Msg::Ready(path, snap) => {
-                    self.result = Some((path, snap));
+                Msg::Ready(path, snap, scene) => {
+                    let preview = scene.map(|(img, drag)| (ui.ctx().load_texture("export scene", img, TextureOptions::LINEAR), drag));
+                    self.result = Some((path, snap, preview));
                     self.progress = None;
                 }
             }
@@ -730,7 +733,8 @@ impl Editor {
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) && !busy {
             if self.share {
-                self.share = false
+                self.share = false;
+                self.result = None;
             } else {
                 close = true
             }
@@ -753,6 +757,13 @@ impl Editor {
         let playing = c.playing;
         let peaks = std::mem::take(&mut c.peaks);
         drop(c);
+        let mut levels = [0.; 6];
+        for (i, meter) in self.meters.iter_mut().enumerate() {
+            let audible = playing && !self.edit.muted.get(i).copied().unwrap_or(true)
+                && self.solo.is_none_or(|solo| solo == i)
+                && self.edit.gains.get(i).is_some_and(|gain| *gain > 0.);
+            levels[i] = meter.update(now, 1. + peaks[i].log10() / 3., audible);
+        }
         if playing || self.loading || busy {
             ui.ctx()
                 .request_repaint_after(Duration::from_millis(if playing { 15 } else { 60 }));
@@ -826,7 +837,7 @@ impl Editor {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tracks > 0 {
                     let label = format!("{}  {}  {}", t("Audio tracks","Audiospuren"), tracks, if folded { "+" } else { "−" });
-                    let button = ui.button(label);
+                    let button = art::text_button(ui, &label, false);
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.insert_temp(Id::new("mixer_button"),button.rect.center()));
                     if button.clicked() {
@@ -919,6 +930,8 @@ impl Editor {
                 }
                 _ => {
                     let ended = clock.at >= clock.limit;
+                    self.meters = Default::default();
+                    clock.peaks.fill(0.);
                     clock.at = samples(target);
                     clock.limit = self.edit.limit_at(clock.at, dur);
                     if !self.loading
@@ -940,17 +953,11 @@ impl Editor {
                             let i = row * 2 + column;
                             if i >= tracks { break; }
                             let tint = color(self.edit.icons[i]);
+                            // Use the clip's post-gain playback, never live microphone levels.
+                            let level = levels.get(i).copied().unwrap_or_default();
                             let _card = gallery::channel_card(ui, tint, true, self.solo == Some(i), |ui| {
-                                self.track_row(ui, i, de);
+                                self.track_row(ui, i, de, level);
                             });
-                            // Read post-gain peaks from the existing preview, never from live inputs.
-                            let peak = peaks.get(i).copied().unwrap_or_default();
-                            let level = if playing { (1. + peak.log10() / 3.).clamp(0., 1.) } else { 0. };
-                            let rail = _card.rect.shrink2(vec2(12., 3.));
-                            if level > 0. {
-                                ui.painter().hline(rail.left()..=rail.left()+rail.width()*level,
-                                    rail.bottom(), Stroke::new(2_f32, tint));
-                            }
                             #[cfg(test)]
                             ui.ctx().data_mut(|d| d.insert_temp(Id::new(("track_bounds",i)), _card.rect));
                         }
@@ -966,117 +973,7 @@ impl Editor {
             self.persist()
         }
         if self.share {
-            Modal::new(Id::new("share")).show(ui.ctx(), |ui| {
-                ui.set_width(405.);
-                ui.heading(t("Export clip", "Clip exportieren"));
-                ui.weak(format!(
-                    "{} – {}",
-                    time(self.edit.start),
-                    time(self.edit.end)
-                ));
-                if let Some(v) = self.progress {
-                    ui.add(ProgressBar::new(v).show_percentage());
-                    return;
-                }
-                if let Some((path, snap)) = &self.result {
-                    let size = fs::metadata(path).map_or(0, |m| m.len());
-                    ui.strong(path.file_name().unwrap().to_string_lossy());
-                    ui.label(format!(
-                        "{:.2} MB   ·   {} {}",
-                        size as f32 / 1048576.,
-                        t("Starts at", "Beginn"),
-                        time(*snap)
-                    ));
-                    if self.size > 0 && size > self.size * 1048576 {
-                        ui.colored_label(
-                            Color32::YELLOW,
-                            t("Above target size", "Größer als Zielgröße"),
-                        );
-                    }
-                    if ui
-                        .add_sized(
-                            [400., 58.],
-                            Button::new(t("Drag MP4 to Discord", "MP4 zu Discord ziehen"))
-                                .sense(Sense::drag()),
-                        )
-                        .drag_started()
-                    {
-                        unsafe {
-                            let h = windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow();
-                            if let Err(err) =
-                                crate::drag::drag(h.0 as _, std::slice::from_ref(path))
-                            {
-                                self.error = err.to_string()
-                            }
-                        }
-                    }
-                    if ui
-                        .button(t("Show in Explorer", "Im Explorer anzeigen"))
-                        .clicked()
-                    {
-                        open(path.parent().unwrap())
-                    }
-                    if ui.button(t("Another size", "Andere Größe")).clicked() {
-                        self.result = None;
-                        self.size = 0;
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        for n in [0, 10, 50, 100] {
-                            ui.selectable_value(
-                                &mut self.size,
-                                n,
-                                if n == 0 {
-                                    "Original".into()
-                                } else {
-                                    format!("{n} MB")
-                                },
-                            );
-                        }
-                    });
-                    ui.weak(t(
-                        "Temporary MP4 · Original video may start at an earlier keyframe.",
-                        "Temporäre MP4 · Original kann am vorherigen Schlüsselbild beginnen.",
-                    ));
-                    if ui.button(t("Create MP4", "MP4 erstellen")).clicked() {
-                        let date =
-                            chrono::DateTime::from_timestamp_millis(self.clip.created_unix_ms)
-                                .unwrap_or_default()
-                                .with_timezone(&chrono::Local);
-                        let name = format!(
-                            "{} {}",
-                            self.clip
-                                .game
-                                .as_deref()
-                                .unwrap_or("Desktop")
-                                .trim_end_matches(".exe")
-                                .replace(['_', '-'], " "),
-                            date.format("%d-%m")
-                        );
-                        let (tx, edit, path, gains, size) = (
-                            self.tx.clone(),
-                            self.edit.clone(),
-                            PathBuf::from(&self.clip.path),
-                            self.gains(),
-                            self.size,
-                        );
-                        self.progress = Some(0.);
-                        self.error.clear();
-                        thread::spawn(move || {
-                            let _ = tx.send(match export(&path, &name, &edit, &gains, size, &tx) {
-                                Ok((p, s)) => Msg::Ready(p, s),
-                                Err(e) => Msg::Error(e),
-                            });
-                        });
-                    }
-                }
-                if !self.error.is_empty() {
-                    ui.label(&self.error);
-                }
-                if self.progress.is_none() && ui.button(t("Close", "Schließen")).clicked() {
-                    self.share = false;
-                }
-            });
+            self.export_panel(ui.ctx(), de);
         }
         false
     }
@@ -1112,6 +1009,8 @@ fn playback_export() {
     let (tx, _) = channel();
     for mb in [10, 0] {
         let (out, snap) = export(&path, "Test 17-12", &edit, &vec![1.; n], mb, &tx).unwrap();
+        let (scene, drag) = export_panel::scene(&out, edit.start - snap, edit.end - edit.start).unwrap();
+        assert!(scene.width() > 0 && drag.width() <= 160 && drag.height() <= 100);
         let probe = library::probe(&out).unwrap();
         println!(
             "{} MB: {} fps, {} s, start {}",
@@ -1169,6 +1068,7 @@ fn editor_interactions() {
         sound: None,
         solo: None,
         last: Instant::now(),
+        meters: Default::default(),
         tx,
         rx,
         seek,

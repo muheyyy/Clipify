@@ -73,11 +73,34 @@ pub fn remove_retired(cfg: &mut RecorderConfig) -> bool {
         TrackSource::Input { device_id } => !policy::retired("capture", device_id),
         _ => true,
     });
-    let retired_monitor = policy::retired("render", &cfg.monitor_output_device_id);
-    if retired_monitor {
-        cfg.monitor_output_device_id.clear();
+    // Legacy recorder monitoring duplicates playback already handled by Mixer.
+    let had_monitor = !cfg.monitor_output_device_id.is_empty()
+        || cfg.audio_tracks.iter().any(|t| t.send_to_monitor);
+    cfg.monitor_output_device_id.clear();
+    for track in &mut cfg.audio_tracks {
+        track.send_to_monitor = false;
     }
-    retired_monitor || cfg.audio_tracks.len() != count
+    had_monitor || cfg.audio_tracks.len() != count
+}
+
+#[test]
+fn old_personal_mix_is_retired_once() {
+    let mut cfg = Pref::default().cfg;
+    cfg.monitor_output_device_id = "headset".into();
+    let mut mic = track("Mic".into(), TrackSource::Input { device_id: "usb".into() });
+    mic.send_to_monitor = true;
+    mic.noise_suppression = true;
+    mic.volume = 76;
+    cfg.audio_tracks = vec![mic];
+    assert!(remove_retired(&mut cfg));
+    assert!(!remove_retired(&mut cfg));
+    assert!(cfg.monitor_output_device_id.is_empty());
+    assert!(!cfg.audio_tracks[0].send_to_monitor);
+    assert!(cfg.audio_tracks[0].noise_suppression);
+    assert_eq!(cfg.audio_tracks[0].volume, 76);
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert!(!json.contains("send_to_monitor") && !json.contains("monitor_output_device_id"));
+
 }
 fn role(track: &TrackSpec, ids: &Slots) -> Option<usize> {
     match &track.source {
@@ -302,7 +325,7 @@ impl Setup {
         }
         Modal::new(Id::new("streammix-offer")).show(ctx,|ui|{
             ui.set_width(425.);
-            ui.heading(if de{"Clipify Mixer · Experimentell"}else{"Clipify Mixer · Experimental"});
+            ui.heading("Clipify Mixer");
             ui.label(if de{"Spiel, Chat, Medien und Mikrofon automatisch auf vier Spuren aufnehmen."}else{"Record games, chat, media and your mic on separate tracks."});
             note(ui,if de{"Der optionale SAR-Treiber benötigt Administratorrechte. Die Einrichtung startet die Aufnahme neu und leert den Replay-Puffer."}else{"The optional SAR audio driver needs admin approval. Setup restarts capture and clears your unsaved replay."});
             ui.horizontal(|ui|{
@@ -418,13 +441,7 @@ impl Setup {
     }
 }
 pub(crate) fn shell_running() -> bool {
-    unsafe {
-        windows::Win32::UI::WindowsAndMessaging::FindWindowW(
-            None,
-            windows::core::w!("Clipify Mixer · Preview"),
-        )
-        .is_ok()
-    }
+    shell::mixer_pid().is_some()
 }
 
 #[cfg(test)]

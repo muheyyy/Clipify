@@ -89,7 +89,7 @@ pub fn rail(app: &mut App, ctx: &Context) {
                 app.settings = false;
                 app.stars = true;
             }
-            if item(ui, 3, "Clipify Mixer · Experimental", false, false) {
+            if item(ui, 3, "Clipify Mixer", false, false) {
                 app.mixer_setup.refresh_devices();
                 if let Err(e) = std::env::current_exe().and_then(|path| {
                     let mut cmd=std::process::Command::new(path);
