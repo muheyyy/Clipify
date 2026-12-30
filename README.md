@@ -4,85 +4,87 @@
 
 # Clipify
 
-Press **Ctrl + Shift + F8** to save what just happened, or hit **Record** to capture an entire session. Clipify runs locally on Windows and keeps your game, voice chat, music and microphone on separate tracks when you configure them.
+Press **Ctrl + Shift + F8** to save a replay or click **Record** to capture a full session. Clipify saves MP4s on your Windows PC. You can edit game sound, chat, music and your mic separately.
 
 **[Download Clipify 4.0.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.0/Clipify-Setup-4.0.0-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.0) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
-**New in 4.0.0** · Watch live audio levels on every recording track, adjust the mix in the editor and drag a preview to share the exported MP4. [Clipify Mixer](#clipify-mixer) adds clearer device controls and recovery when Steam takes over playback.
-
-**VALORANT** · Under **Settings → Quality → Stretch to screen**, narrower fullscreen gameplay fills a 16:9 recording. This is on by default for VALORANT only. Turn it off to keep the original proportions. Changing capture resolution can reset the replay buffer.
-
-
 ## Save your first clip
 
-1. **Install Clipify.** Run the Windows x64 Setup EXE, approve the administrator prompt and open **Clipify** from Start. On a fresh install, replay capture starts automatically. Windows may show an unknown publisher prompt because the installers have no Authenticode certificate.
-2. **Choose what to capture.** Click the sliders at the bottom left. In **Settings → Capture**, choose your monitor and how much history to keep, from **5 seconds to 10 minutes**.
-3. **Check your sound.** In **Audio tracks**, add your playback devices and microphone. Speak and check the live microphone meter before you play.
-4. **Save a replay.** Once the library shows **Running**, press **Ctrl + Shift + F8** or click **Save clip**. Change the shortcut under **Hotkeys**. Use **Folder** to find the original MP4.
+1. Run the setup EXE and open Clipify. Windows may show **Unknown publisher** because the installer is unsigned.
+2. In **Settings → Capture**, choose a monitor and a replay length from **5 seconds to 10 minutes**.
+3. In **Audio Tracks**, add your speakers or headset and your mic. Speak to check the meter.
+4. When you see **Running**, press **Ctrl + Shift + F8** or click **Save clip**. Click **Folder** to find the MP4.
 
-> **Using SteelSeries Sonar?** Route your apps to different Sonar channels first. For example, send VALORANT to Gaming, Discord to Chat and Spotify to Media. In Clipify, add those outputs and the Sonar microphone individually. Keep Sonar routing active and disable any system mix that captures the same audio twice.
+You can change the shortcut in **Hotkeys** and the confirmation sound in **Capture**.
 
 ## Clipify Mixer
 
-> **Clipify Mixer is optional.** Check your microphone and playback devices and make a short test clip before streaming. You can use Clipify without the mixer.
+Want to mute music in a clip without losing voice chat? The optional Mixer puts **Gaming**, **Chat**, **Media** and **Microphone** on separate tracks.
 
-Accept the mixer prompt or open **Settings → Audio Tracks → Install Mixer**. You can decline and keep your current audio setup. The optional mixer uses [Synchronous Audio Router 0.14.0](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0). Save your replay before starting setup.
+![Clipify Mixer 4.0.0 with Discord on Chat, Spotify on Media and separate Gaming and Microphone controls](assets/screenshots/mixer.png)
 
-1. Under **Devices**, choose your headset and physical microphone. Routing starts automatically when both are ready.
-2. Open **Apps** to change a channel or use **Add app** for a custom executable.
-3. Check **Gaming**, **Chat**, **Media** and **Microphone** under **Audio Tracks**. Setup assigns them once and restarts capture.
-4. Set Discord to **Auto** or **Chat** under **Mixer → Apps**. In Discord → Voice & Video, explicitly select **Clipify (Chat)** for output and **Clipify (Microphone)** for input. Check your stream with a listener.
+1. Save your replay, then open **Settings → Audio Tracks → Install Mixer**. Setup uses [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0) and restarts capture.
+2. In **Mixer → Devices**, pick your headset and physical mic. Routing starts automatically. Clipify sets up the four tracks once.
+3. In **Apps**, choose where each app goes. For example, send Spotify to **Media** and Discord to **Chat**.
 
-**Windows playback defaults** · When Mixer routing is ready, Gaming becomes the normal Windows output and Chat becomes the communications output. This can include desktop notifications in your clips. Your Windows microphone stays unchanged. Apps pinned to a headset can still bypass Mixer. To opt out, clear **Use Gaming and Chat as defaults** under **Mixer → Devices**. Pausing routing or quitting Mixer normally restores the previous outputs if still connected and unchanged.
+**Using Discord?** In **Voice & Video**, set output to **Clipify (Chat)** and input to **Clipify (Microphone)**. Leave **Clipify (Video)** unassigned. Mixer uses it to send Discord videos to Media during calls.
 
-If Steam Streaming Speakers takes over, Mixer can restore Gaming and Chat. Turn off recovery in **Devices** for Steam Remote Play. For live monitoring, use Mixer. Clipify no longer plays a second personal mix from the recorder.
+<details>
+<summary>Windows defaults, surround sound and Sonar</summary>
 
-**Headset channels** · Auto matches stereo, 5.1 or 7.1 playback. You can override the layout under **Devices**. Changing layouts reconnects the virtual devices. If a call loses sound, reselect Chat in the calling app. To troubleshoot, use **Save audio report** in Devices.
+- Mixer sets **Gaming** as the default output and **Chat** for calls. Your Windows mic stays the same. Notifications may appear in clips. Apps set directly to your headset can bypass Mixer.
+- Closing Mixer keeps audio running. Quit from the tray to restore your previous outputs if still available. You can also turn off Windows defaults in **Devices**.
+- **Auto** matches stereo, 5.1 or 7.1. Changing channels reconnects devices. If a call goes quiet, reselect Chat in Discord.
+- **Echo Guard** and **Discord video relay** are on by default. The relay waits for active Discord input and Chat playback. For Steam Remote Play, turn off Steam playback recovery in **Devices**.
+- **Using SteelSeries Sonar instead?** Keep Sonar running and add its individual outputs and mic in **Audio Tracks**. Skip the combined mix to avoid recording the same sound twice.
 
-**Discord video relay** and **Echo Guard** are enabled by default under **Mixer → Devices**. The relay uses **Clipify (Video)** internally for Discord desktop attachments and other playback. Leave that endpoint unassigned in Discord and your recording tracks. The audio goes to **Media**. Mixer checks for both Chat playback and an active Discord input session before switching routes. The relay can stay on standby in calls without an active input. Discord, PTB and Canary are supported.
-
-Closing the Mixer window keeps routing active. Use its tray icon to reopen it or quit. If you previously used Aux or Stream Mix, choose another source in your apps or OBS.
+</details>
 
 ## Trim, mix and share
 
-![Clipify editor with a selected 35-second range and separate Media, Gaming, Chat and Microphone controls](assets/screenshots/editor.png)
+![Clipify timeline with animated audio meters for Chat, Gaming, Media and Microphone](assets/screenshots/editor-tracks.gif)
 
-- **Trim** with **Mark in** and **Mark out** in half-second steps. Start playback inside the selection to stop at the end marker. Click beyond it to review the rest of the clip.
-- **Mix** each track with its own volume slider. Use **M** to mute a track or **S** to hear it alone. For example, mute music while keeping game audio and voice chat.
-- **Save selection** remembers the trim without cutting the original. **Export & share** creates a temporary MP4. Drag the finished preview into Discord to share the MP4. Copy the export somewhere permanent if you want to keep it.
+1. Set **Mark in** and **Mark out** in half-second steps. Click **Save selection** to keep the trim without changing the original.
+2. Watch the meters as you play the clip. Adjust each track, press **M** to mute it or **S** to hear it alone.
+3. Click **Export & share**. Choose **Original** or aim for **10 MB**, **50 MB** or **100 MB**. The final size may vary.
+
+![Export clip dialog previewing a 16-second selection with the 50 MB target selected](assets/screenshots/export.png)
+
+Click **Create MP4**, then drag the preview into Discord. **Exports are temporary.** Copy the MP4 to another folder if you want to keep it.
 
 ## Recording quality and appearance
 
 | Quality | Appearance |
 | --- | --- |
 | [![Quality settings showing 1080p, 60 fps, H.264 and the NVIDIA encoder](assets/screenshots/quality.png)](assets/screenshots/quality.png) | [![Appearance settings showing Slate with orange accents and five other themes](assets/screenshots/appearance.png)](assets/screenshots/appearance.png) |
-| Pick **Low**, **Medium**, **High** or **Ultra**, or set resolution, bitrate and 30, 60 or 120 fps yourself. H.264 works on more devices. HEVC can save space. | Choose **Slate**, **OLED**, **Midnight**, **Aurora**, **Sunset** or **Light**. Adjust the accent color, spacing, corners and thumbnail size. |
+| Choose a preset or set your own bitrate, resolution and frame rate up to 120 fps. H.264 works on more devices. HEVC can save space. | Pick one of six themes and adjust colors, spacing, corners and thumbnail size. |
 
-Save any replay you want to keep before changing quality. Capture restarts after three seconds. To hear when a clip saves, choose one of five sounds under **Settings → Capture** and use **Preview** to adjust the volume.
+**VALORANT** uses **Quality → Stretch to screen** by default to fill a 16:9 clip. Turn it off to keep the original proportions. Save your replay before changing quality because capture restarts.
 
-## Smart Idle and background recording
+## Background recording
 
-Smart Idle pauses replay capture when you lock Windows or after **30 minutes** of inactivity. It resumes when you return. Media playback, audio output, fullscreen apps and controller input can keep capture active. Change the timeout or turn Smart Idle off under **Settings → System**.
+Clipify starts with Windows and closes to the tray by default on new installs. Change either setting in **Settings → System**.
 
-> **Pausing clears the unsaved replay.** Saved clips stay on disk, and Smart Idle leaves full recordings running.
-
-On a fresh install, closing the window sends Clipify to the tray. Click the tray icon to reopen it, or right-click to save a clip, open settings or quit. **System → Start with Windows** is preselected on fresh installs. Upgrades keep your preference. Choose **Start minimized to tray** to keep the window hidden.
+**Smart Idle** pauses replays when you lock Windows or after 30 minutes of inactivity. Playback, fullscreen apps and controller input can keep it awake. Pausing clears the unsaved replay. Full recordings keep running.
 
 ## Updating to 4.0.0
 
-**From 3.5.6** · Leave Mixer running during the in-app update to reopen both apps. Save your replay before installing. Audio will pause briefly.
+Save your replay, then go to **Settings → System → Check for updates**. Download the update and choose **Install and restart**.
 
-> **From 3.5.2 with Mixer running** · Quit Mixer from its tray menu before this upgrade. The 3.5.3 in-app updater closes both apps automatically.
+- **On 3.5.6**, leave Mixer running so both apps reopen. Audio will pause briefly.
+- **On 3.5.2**, quit Mixer from the tray first.
+- **Installing manually?** Quit both apps and run the setup EXE. For 2.x MSI installs, use the Windows MSI once.
 
-**Clipify Native is now Clipify.** Your settings and library stay in place. The installer and existing folders still use the Native name for compatibility.
+<details>
+<summary>Older versions and Linux</summary>
 
-- **From 3.x**, open **Settings → System → Check for updates**. Download the update, save your replay and choose **Install and restart**. Approve the Windows prompt if shown. Automatic checks run at startup and every six hours by default.
-- **From 2.x**, save your replay, quit the tray app and run the Windows MSI once. The installer replaces earlier MSI installations. Portable copies remain separate.
-- **Manual downloads** only need the Setup EXE. Quit both apps first. The in-app updater uses the accompanying signature file to verify the version and installer before running it.
+Clipify Native is now Clipify. Existing folders still use the old name. If you used Aux or Stream Mix, choose another source in your apps or OBS.
 
 [Linux x86_64 community package](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.5-linux-x86_64.tar.gz) · [Linux source](https://github.com/muheyyy/Clipify/releases/download/v3.0.5/clipify-native-3.0.4-linux-source.tar.gz) · Bundled with 3.0.5, built from 3.0.4.
+
+</details>
 
 ## Troubleshooting
 
@@ -93,7 +95,10 @@ On a fresh install, closing the window sends Clipify to the tray. Click the tray
 | Clips seem to be missing | Click **Folder** in the library. New installations normally use `%USERPROFILE%\Videos\Clipify Native`. |
 | An update or recording failed | Check `update.log` or `native.log` in `%LOCALAPPDATA%\Clipify Native`. Remove personal paths before sharing logs in a [bug report](https://github.com/muheyyy/Clipify/issues/new). |
 
-## Build and test
+<details>
+<summary>Developer guide</summary>
+
+### Build and test
 
 Use the Windows x64 Rust MSVC toolchain with Visual Studio C++ Build Tools and the Windows SDK. Set the RC environment variable to the path of rc.exe for a nonstandard SDK installation.
 
@@ -105,7 +110,7 @@ cargo test --locked --release --bin clipify-native --features headless-sim autom
 
 The executable is written to `target/release/clipify-native.exe`. The simulation checks recording recovery without capturing the desktop. Some hardware and file tests are ignored by default.
 
-## Memory diagnostics
+### Memory diagnostics
 
 **Settings → System** shows the app working set and the part occupied by replay packets. Expect memory to grow until the replay fills. The rest includes the capture pipeline, interface, editor and Windows libraries.
 
@@ -115,6 +120,8 @@ Developers can run the optional memory probe from a Windows terminal. It keeps r
 cargo run --locked --release --example memory_probe
 ```
 
-## Credits and licensing
+</details>
 
-Clipify 3.x was previously called Clipify Native. The original Clipify is based on [ClipFlow by jaimitus](https://github.com/jaimitus/ClipFlow). The recording engine is adapted from Clipify. See [LICENSE](LICENSE) for the MIT license. Inter is bundled with the app. Inter and the previous Lato fonts are distributed under the [SIL Open Font License](assets/fonts/Inter-OFL.txt) ([Lato license](assets/fonts/OFL.txt)).
+## License
+
+[MIT license](LICENSE) · Font licenses for [Inter](assets/fonts/Inter-OFL.txt) and [Lato](assets/fonts/OFL.txt)
