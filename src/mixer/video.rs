@@ -80,7 +80,7 @@ fn using_input(enumerator: &IMMDeviceEnumerator, client: &str) -> bool {
             };
             sessions
                 .iter()
-                .any(|(pid, _)| echo::discord_exe(*pid) == Some(client))
+                .any(|(pid, _)| echo::client(*pid).is_some_and(|c| c.owner == client))
         })
     }
 }
@@ -292,7 +292,7 @@ impl Relay {
         *feed.warning.lock() = None;
         let now = Instant::now();
         let voice = self.call.voice_pid(now, pid, || {
-            echo::discord_exe(pid).is_some_and(|client| using_input(&d.enumerator, client))
+            echo::client(pid).is_some_and(|client| using_input(&d.enumerator, &client.owner))
         });
         let (pid, confirmed) = self.link.observe(now, voice, feed.routed.load(Acquire));
         if pid == 0 {

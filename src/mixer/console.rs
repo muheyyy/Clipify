@@ -635,7 +635,7 @@ impl Preview {
         ui.add_space(10.);
         ui.horizontal(|ui| {
             let guard = self.processing.echo_guard;
-            ui.colored_label(if guard {readable(ui,tint(2))} else {settings::muted(ui)}, if guard {"Discord Echo Guard on"} else {"Discord Echo Guard off"});
+            ui.colored_label(if guard {readable(ui,tint(2))} else {settings::muted(ui)}, if !guard {"Echo Guard off"} else {match self.voice.echo_status.load(Relaxed) {1=>"Echo Guard active", 2=>"Echo Guard checking devices", _=>"Echo Guard standby"}});
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some((rate,ch)) = format.filter(|(r,c)| *r>0 && *c>0) {
                     let layout = match ch {2=>"Stereo".to_owned(),6=>"5.1".to_owned(),8=>"7.1".to_owned(),_=>format!("{ch} ch")};

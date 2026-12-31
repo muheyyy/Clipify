@@ -1,5 +1,22 @@
 # Changelog
 
+## Clipify 4.0.1
+
+### Updating from 4.0.0
+
+Save your replay, finish any full recording and close the editor. **Leave Mixer running** if you want both apps to reopen. In **Settings → System**, check for updates, download 4.0.1 and choose **Install and restart**. Approve the Windows prompt if shown. Audio will pause briefly. Clipify restores your previous replay state.
+
+For a manual install, quit both apps from the tray and run **Clipify-Setup-4.0.1-x64.exe**.
+
+### What changed
+
+- Echo Guard can now match voice and headset sessions from different processes in the same Discord installation. This helps prevent callers from hearing themselves during full-screen shares.
+- Mixer recognizes Discord, Phoenix, PTB, Canary and RustCord. RustCord detection checks which app owns the WebView2 process.
+- **Mixer → Apps → Detect EXEs** shows running clients and active playback devices. The scan does not record audio or change routes.
+- Mixer shows when Echo Guard is active or on standby. Audio reports include client names and process IDs.
+
+For Discord calls, select **Clipify (Chat)** as the output in Discord’s Voice & Video settings. If you still hear an echo, save an audio report from **Mixer → Devices** while the stream and call are active.
+
 ## Clipify 4.0.0
 
 **Updating from 3.5.6**

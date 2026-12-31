@@ -1,10 +1,11 @@
 use super::*;
 pub const LABELS: [&str; 4] = ["Gaming", "Chat", "Media", "Microphone"];
 pub type Slots = [String; 4];
-pub const DISCORD: [&str; 3] = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
+pub const DISCORD: [&str; 5] = ["discord.exe", "discordptb.exe", "discordcanary.exe", "discord_media.exe", "rustcord.exe"];
+const LEGACY_DISCORD: [&str; 3] = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
 // Only the exact source written by 3.5.2 is eligible for migration.
 fn legacy_discord(t: &TrackSpec) -> bool {
-    matches!(&t.source,TrackSource::Apps{apps} if apps.as_slice()==DISCORD)
+    matches!(&t.source,TrackSource::Apps{apps} if apps.as_slice()==LEGACY_DISCORD)
 }
 fn restore_chat(tracks: &mut Vec<TrackSpec>, id: &str) {
     if id.is_empty() {
@@ -24,7 +25,7 @@ fn discord_restores_once_without_duplicate_audio() {
     let old = track(
         "Chat".into(),
         TrackSource::Apps {
-            apps: DISCORD.map(String::from).to_vec(),
+            apps: LEGACY_DISCORD.map(String::from).to_vec(),
         },
     );
     let custom = track(

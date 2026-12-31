@@ -3,6 +3,7 @@ mod catalog;
 mod console;
 mod convert;
 mod diagnostics;
+mod detector;
 mod echo;
 mod host;
 mod installer;
@@ -726,6 +727,7 @@ impl Preview {
                     console::toggle(ui,&mut self.plan.rules.auto,"Auto-assign","",false).on_hover_text("Games → Gaming, voice → Chat, browsers and music → Media. Other apps keep their Windows output.");
                 });
             });
+            self.library.detector.show(ui);
             self.library.show(ui, &mut self.plan.rules);
             ui.separator();
             let mut names: std::collections::BTreeSet<_> = self

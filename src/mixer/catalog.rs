@@ -50,7 +50,9 @@ const APPS: &[(&str, usize, &[(&str, &str)])] = &[
         "Voice Chat",
         1,
         &[
-            ("Discord", "discord.exe"),
+            ("Discord / Phoenix", "discord.exe"),
+            ("Discord Phoenix Media", "discord_media.exe"),
+            ("RustCord", "rustcord.exe"),
             ("Discord Canary", "discordcanary.exe"),
             ("Discord PTB", "discordptb.exe"),
             ("TeamSpeak", "teamspeak.exe"),
@@ -125,6 +127,7 @@ fn browse() -> windows::core::Result<String> {
 }
 #[derive(Default)]
 pub struct Library {
+    pub detector: detector::Detector,
     expanded: bool,
     search: String,
     selected: String,

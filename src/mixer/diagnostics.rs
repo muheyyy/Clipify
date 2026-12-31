@@ -190,8 +190,8 @@ fn inspect(
         for (pid, session) in echo::sessions(&mgr)? {
             let label = if pid == std::process::id() {
                 "Mixer"
-            } else if let Some(exe) = echo::discord_exe(pid) {
-                exe
+            } else if let Some(c) = echo::client(pid) {
+                c.name
             } else {
                 continue;
             };
@@ -199,7 +199,7 @@ fn inspect(
             if let Ok(v) = session.cast::<ISimpleAudioVolume>() {
                 let _ = writeln!(
                     s,
-                    "  Active {label}: {:.1}% | mute {}",
+                    "  Active {label} (PID {pid}): {:.1}% | mute {}",
                     100. * v.GetMasterVolume()?,
                     v.GetMute()?.as_bool()
                 );
@@ -222,6 +222,7 @@ fn collect(info: &Info, test: bool) -> String {
         let enumerator: windows::core::Result<IMMDeviceEnumerator> =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
         let devices = list_audio_devices();
+        for line in super::detector::running_clients() { let _ = writeln!(s, "{line}"); }
         let slots = setup::slots(&devices);
         let _ = writeln!(
             s,

@@ -9,7 +9,7 @@ use windows::{
 pub(super) fn discord(pid: u32) -> bool {
     discord_exe(pid).is_some()
 }
-pub(super) fn discord_exe(pid: u32) -> Option<&'static str> {
+pub(super) fn image_path(pid: u32) -> Option<String> {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     let mut buf = [0u16; 1024];
     let mut n = buf.len() as u32;
@@ -24,11 +24,74 @@ pub(super) fn discord_exe(pid: u32) -> Option<&'static str> {
             return None;
         }
     }
-    let path = String::from_utf16_lossy(&buf[..n as usize]);
-    let exe = path.rsplit('\\').next().unwrap_or_default();
-    super::setup::DISCORD
-        .into_iter()
-        .find(|name| name.eq_ignore_ascii_case(exe))
+    Some(String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) struct Client {
+    pub name: &'static str,
+    pub exe: &'static str,
+    pub owner: String,
+}
+
+pub(super) fn identify(path: &str) -> Option<Client> {
+    let (dir, file) = path.rsplit_once('\\')?;
+    let exe = super::setup::DISCORD.into_iter().find(|&x| x == file)?;
+    let phoenix = dir
+        .split('\\')
+        .any(|p| p == "discordphoenix" || p.starts_with("phoenix-"));
+    let name = match exe {
+        "rustcord.exe" => "RustCord",
+        "discordptb.exe" => "Discord PTB",
+        "discordcanary.exe" => "Discord Canary",
+        "discord_media.exe" => "Discord Phoenix",
+        _ if phoenix => "Discord Phoenix",
+        _ => "Discord",
+    };
+    Some(Client {
+        name,
+        exe,
+        owner: if exe == "discord_media.exe" {
+            format!(r"{dir}\discord.exe")
+        } else {
+            path.to_owned()
+        },
+    })
+}
+
+pub(super) fn client(pid: u32) -> Option<Client> {
+    let path = image_path(pid)?;
+    if path.ends_with(r"\msedgewebview2.exe") {
+        return super::detector::webview_owner(pid);
+    }
+    identify(&path)
+}
+
+// Never apply a persisted audio route to the shared WebView2 executable.
+pub(super) fn discord_exe(pid: u32) -> Option<&'static str> {
+    identify(&image_path(pid)?).map(|c| c.exe)
+}
+
+#[test]
+fn separate_clients_and_helpers() {
+    let phoenix = identify(r"c:\discordphoenix\app\discord.exe").unwrap();
+    assert_eq!(phoenix.name, "Discord Phoenix");
+    assert_eq!(
+        phoenix.owner,
+        identify(r"c:\discordphoenix\app\discord_media.exe")
+            .unwrap()
+            .owner
+    );
+    assert_ne!(
+        phoenix.owner,
+        identify(r"c:\discord\app-1\discord.exe").unwrap().owner
+    );
+    assert_eq!(
+        identify(r"c:\programs\rustcord\rustcord.exe").unwrap().name,
+        "RustCord"
+    );
+    assert!(identify(r"c:\other\msedgewebview2.exe").is_none());
+    assert!(identify(r"c:\other\phoenix.exe").is_none());
 }
 struct OwnedMute(ISimpleAudioVolume);
 impl Drop for OwnedMute {
@@ -122,14 +185,14 @@ impl Guard {
             self.pair = Some(Pair::open(output)?);
         }
         let pair = self.pair.as_ref().unwrap();
-        let chat: HashSet<u32> = sessions(&pair.chat)?
+        let chat: HashSet<String> = sessions(&pair.chat)?
             .into_iter()
-            .map(|(pid, _)| pid)
+            .filter_map(|(pid, _)| client(pid).map(|c| c.owner))
             .collect();
         let mut current = HashSet::new();
         let mut protected = false;
         for (pid, session) in sessions(&pair.phones)? {
-            if !chat.contains(&pid) || !discord(pid) {
+            if chat.is_empty() || !client(pid).is_some_and(|c| chat.contains(&c.owner)) {
                 continue;
             }
             unsafe {

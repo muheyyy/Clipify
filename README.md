@@ -6,7 +6,7 @@
 
 Press **Ctrl + Shift + F8** to save a replay or click **Record** to capture a full session. Clipify saves MP4s on your Windows PC. You can edit game sound, chat, music and your mic separately.
 
-**[Download Clipify 4.0.0 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.0/Clipify-Setup-4.0.0-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.0) · [Changelog](CHANGELOG.md)
+**[Download Clipify 4.0.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.1/Clipify-Setup-4.0.1-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.1) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
@@ -28,6 +28,8 @@ Want to mute music in a clip without losing voice chat? The optional Mixer puts 
 1. Save your replay, then open **Settings → Audio Tracks → Install Mixer**. Setup uses [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter/releases/tag/v0.14.0) and restarts capture.
 2. In **Mixer → Devices**, pick your headset and physical mic. Routing starts automatically. Clipify sets up the four tracks once.
 3. In **Apps**, choose where each app goes. For example, send Spotify to **Media** and Discord to **Chat**.
+
+**Checking your audio?** Open **Mixer → Apps → Detect EXEs** during a call to see which output each app uses. Echo Guard shows **Active** when it mutes a matching headset session.
 
 **Using Discord?** In **Voice & Video**, set output to **Clipify (Chat)** and input to **Clipify (Microphone)**. Leave **Clipify (Video)** unassigned. Mixer uses it to send Discord videos to Media during calls.
 
@@ -69,11 +71,11 @@ Clipify starts with Windows and closes to the tray by default on new installs. C
 
 **Smart Idle** pauses replays when you lock Windows or after 30 minutes of inactivity. Playback, fullscreen apps and controller input can keep it awake. Pausing clears the unsaved replay. Full recordings keep running.
 
-## Updating to 4.0.0
+## Updating to 4.0.1
 
 Save your replay, then go to **Settings → System → Check for updates**. Download the update and choose **Install and restart**.
 
-- **On 3.5.6**, leave Mixer running so both apps reopen. Audio will pause briefly.
+- **On 4.0.0 or 3.5.6**, leave Mixer running so both apps reopen. Audio will pause briefly.
 - **On 3.5.2**, quit Mixer from the tray first.
 - **Installing manually?** Quit both apps and run the setup EXE. For 2.x MSI installs, use the Windows MSI once.
 
