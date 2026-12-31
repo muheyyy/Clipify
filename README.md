@@ -6,7 +6,7 @@
 
 Press **Ctrl + Shift + F8** to save a replay or click **Record** to capture a full session. Clipify saves MP4s on your Windows PC. You can edit game sound, chat, music and your mic separately.
 
-**[Download Clipify 4.0.1 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.1/Clipify-Setup-4.0.1-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.1) · [Changelog](CHANGELOG.md)
+**[Download Clipify 4.0.2 for Windows x64](https://github.com/muheyyy/Clipify/releases/download/v4.0.2/Clipify-Setup-4.0.2-x64.exe)** · [Release notes](https://github.com/muheyyy/Clipify/releases/tag/v4.0.2) · [Changelog](CHANGELOG.md)
 
 ![Clipify library with replay status, Save clip and Record buttons, searchable gameplay clips and favorites](assets/screenshots/clips.png)
 
@@ -46,6 +46,8 @@ Want to mute music in a clip without losing voice chat? The optional Mixer puts 
 
 ## Trim, mix and share
 
+Use the arrows beside the video to move between clips in your current library order.
+
 ![Clipify timeline with animated audio meters for Chat, Gaming, Media and Microphone](assets/screenshots/editor-tracks.gif)
 
 1. Set **Mark in** and **Mark out** in half-second steps. Click **Save selection** to keep the trim without changing the original.
@@ -67,15 +69,15 @@ Click **Create MP4**, then drag the preview into Discord. **Exports are temporar
 
 ## Background recording
 
-Clipify starts with Windows and closes to the tray by default on new installs. Change either setting in **Settings → System**.
+Installing or upgrading to 4.0.2 turns on **Start with Windows**, even if you previously turned it off. You can turn it off again in **Settings → System**. Closing to the tray is a separate setting.
 
 **Smart Idle** pauses replays when you lock Windows or after 30 minutes of inactivity. Playback, fullscreen apps and controller input can keep it awake. Pausing clears the unsaved replay. Full recordings keep running.
 
-## Updating to 4.0.1
+## Updating to 4.0.2
 
 Save your replay, then go to **Settings → System → Check for updates**. Download the update and choose **Install and restart**.
 
-- **On 4.0.0 or 3.5.6**, leave Mixer running so both apps reopen. Audio will pause briefly.
+- **On 4.0.1, 4.0.0 or 3.5.6**, leave Mixer running so both apps reopen. Audio will pause briefly.
 - **On 3.5.2**, quit Mixer from the tray first.
 - **Installing manually?** Quit both apps and run the setup EXE. For 2.x MSI installs, use the Windows MSI once.
 

@@ -247,7 +247,35 @@ enum Msg {
     Progress(f32),
     Ready(PathBuf, f32, Option<export_panel::Scene>),
 }
+#[derive(Default)]
+pub(super) struct Navigation {
+    pub paths: Vec<String>,
+    pub index: usize,
+    pub target: Option<usize>,
+}
+impl Navigation {
+    fn arrows(&mut self, ui: &mut Ui, rect: Rect, video_width: f32, de: bool) {
+        let inset = ((rect.width() - video_width) * 0.25).clamp(28., 56.);
+        for (next, icon, tip) in [
+            (false, Icon::Back, if de { "Vorheriger Clip" } else { "Previous clip" }),
+            (true, Icon::Forward, if de { "Nächster Clip" } else { "Next clip" }),
+        ] {
+            let Some(idx) = self.index.checked_add_signed(if next { 1 } else { -1 })
+                .filter(|&i| i < self.paths.len()) else {continue};
+            let x = if next { rect.right() - inset } else { rect.left() + inset };
+            let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(40., 48.));
+            let b = ui.interact(r, ui.id().with(("clip_nav", next)), Sense::click());
+            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+            let color = art::surface(ui,r,&b,false);
+            art::draw(ui,icon,r.center(),color);
+            if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                self.target = Some(idx);
+            }
+        }
+    }
+}
 pub struct Editor {
+    pub(super) nav: Navigation,
     clip: ClipMetadata,
     edit: Edit,
     solo: Option<usize>,
@@ -423,6 +451,7 @@ impl Editor {
             ..Default::default()
         }));
         Self {
+            nav: Navigation::default(),
             clip,
             edit,
             clock,
@@ -793,6 +822,13 @@ impl Editor {
                 Color32::WHITE,
             );
         }
+        if !busy && !self.share {
+            let video_width = self.frame.as_ref().map_or(rect.width(), |frame| {
+                let sz = frame.size_vec2();
+                (sz.x * rect.height() / sz.y.max(1.)).min(rect.width())
+            });
+            self.nav.arrows(ui, rect, video_width, de);
+        }
         let mut toggle = click.clicked() || ui.input(|i| i.key_pressed(Key::Space));
         ui.horizontal(|ui| {
             toggle |= art::button(
@@ -1038,6 +1074,7 @@ fn editor_interactions() {
         ..Default::default()
     }));
     let mut e = Editor {
+        nav: Navigation::default(),
         latest: Default::default(),
         cancelled: Default::default(),
         clip: ClipMetadata {
@@ -1170,6 +1207,15 @@ fn editor_interactions() {
     let height = || ctx.data(|d| d.get_temp::<Rect>(Id::new("preview_rect")).unwrap().height());
     draw(&mut e,Pos2::ZERO,false);
     let initial = height();
+    e.nav.paths = vec!["a".into(), "b".into(), "c".into()];
+    e.nav.index = 1;
+    e.clock.lock().playing = false;
+    let rect = ctx.data(|d| d.get_temp::<Rect>(Id::new("preview_rect")).unwrap());
+    for (x, expected) in [(rect.left()+28.,0), (rect.right()-28.,2)] {
+        for pressed in [false,true,false] { draw(&mut e,pos2(x,rect.center().y),pressed); }
+        assert_eq!(e.nav.target.take(),Some(expected));
+        assert!(!e.clock.lock().playing);
+    }
     for folded in [true,false] {
         let pos=button();
         for pressed in [false,true,false,false] { draw(&mut e,pos,pressed); }

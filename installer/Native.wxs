@@ -19,10 +19,13 @@
           </Component>
         </Directory>
       </Directory>
+      <Component Id="LoginStartup" Guid="4E178F80-C59C-483D-B15D-8B288882316C" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Clipify Native" Type="string" Value="&quot;[INSTALLDIR]clipify-native.exe&quot; --autostart" KeyPath="yes"/>
+      </Component>
       <Directory Id="ProgramMenuFolder"/>
       <Directory Id="DesktopFolder"/>
     </Directory>
-    <Feature Id="Native" Title="Clipify" Level="1"><ComponentRef Id="Program"/></Feature>
+    <Feature Id="Native" Title="Clipify" Level="1"><ComponentRef Id="Program"/><ComponentRef Id="LoginStartup"/></Feature>
     <UIRef Id="WixUI_Minimal"/>
     <WixVariable Id="WixUILicenseRtf" Value="target\installer\license.rtf"/>
   </Product>

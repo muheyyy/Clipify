@@ -5,7 +5,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Clipify Native";
 
 fn command(exe: &Path) -> String {
-    format!(r#""{}" --autostart"#, exe.display())
+    format!(r#""{}" --autostart"#, exe.display().to_string().replace('/', "\\"))
 }
 pub fn enabled() -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -56,6 +56,8 @@ fn write(key: &RegKey, exe: &Path, on: bool) -> io::Result<()> {
 
 #[test]
 fn quoted_startup() {
+    assert_eq!(command(Path::new(r"C:\Program Files\Clipify Native/clipify-native.exe")),
+        command(Path::new(r"C:\Program Files\Clipify Native\clipify-native.exe")));
     assert_eq!(
         command(Path::new(
             r"C:\Program Files\Clipify Native\clipify-native.exe"

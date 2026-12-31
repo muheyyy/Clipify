@@ -1,5 +1,19 @@
 # Changelog
 
+## Clipify 4.0.2
+
+### Updating from 4.0.1
+
+Save your replay, finish any full recording and close the editor. **Leave Mixer running** so it reopens with Clipify. In **Settings → System**, check for updates, download 4.0.2 and choose **Install and restart**. Approve the Windows prompt if shown. Audio will pause briefly. Clipify restores your previous replay state.
+
+Installing or upgrading to 4.0.2 turns on **Start with Windows**, even if you previously turned it off. You can switch it off again under **Settings → System**. **Start minimized to tray** stays separate.
+
+### Editor
+
+Use the arrows on either side of the video to open the previous or next clip. The arrows follow your current search, favorites filter and sort order. Clipify saves your edits before switching clips.
+
+For a manual install, quit both apps from the tray and run **Clipify-Setup-4.0.2-x64.exe**.
+
 ## Clipify 4.0.1
 
 ### Updating from 4.0.0

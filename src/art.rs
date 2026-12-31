@@ -8,6 +8,7 @@ pub enum Icon {
     Star,
     Export,
     Back,
+    Forward,
     In,
     Out,
     Game,
@@ -53,6 +54,7 @@ pub fn draw(ui: &Ui, k: Icon, o: Pos2, c: Color32) {
             line(&[(-4., -1.), (0., 3.), (4., -1.)]);
             line(&[(-7., 3.), (-7., 7.), (7., 7.), (7., 3.)]);
         }
+        Icon::Forward => line(&[(-3., -6.), (3., 0.), (-3., 6.)]),
         Icon::Back => line(&[(3., -6.), (-3., 0.), (3., 6.)]),
         Icon::In | Icon::Out => {
             let f = if matches!(k, Icon::In) { 1. } else { -1. };

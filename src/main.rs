@@ -95,6 +95,7 @@ struct Pref {
     idle_minutes: u16,
     auto_updates: bool,
     start_minimized: bool,
+    startup_initialized_402: bool,
     setup_pending: u8,
     save_volume: u8,
     save_sound: feedback::Sound,
@@ -156,6 +157,7 @@ impl Default for Pref {
             smart_idle: true,
             idle_minutes: 30,
             start_minimized: false,
+            startup_initialized_402: false,
             setup_pending: 0,
             streammix:Default::default(),
             save_volume: 65,
@@ -660,9 +662,16 @@ fn main() -> eframe::Result {
                 .join("settings.json")
                 .try_exists()
                 .is_ok_and(|exists| !exists);
+            // Register once per profile, including upgrades with existing settings.
+            let register_startup = !p.startup_initialized_402;
+            if register_startup {
+                match startup::set(true) {
+                    Ok(()) => p.startup_initialized_402 = true,
+                    Err(e) => log(&format!("Start with Windows: {e}")),
+                }
+            }
             if first_run {
                 p.first_install();
-                if let Err(e)=startup::set(true){log(&format!("Start with Windows: {e}"));}
                 if let Some(legacy) = std::env::var_os("APPDATA")
                     .and_then(|root| {
                         fs::read(PathBuf::from(root).join("Clipify/settings.json")).ok()
@@ -685,7 +694,7 @@ fn main() -> eframe::Result {
             let monitors = if safe { Vec::new() } else { enumerate_monitors() };
             let previous = (p.cfg.monitor_index, p.cfg.monitor_id.clone());
             p.cfg.refresh_monitor(&monitors);
-            if retired || first_run || offer_mixer || p.key <= 12 || p.cfg.target_fps > 120
+            if register_startup || retired || first_run || offer_mixer || p.key <= 12 || p.cfg.target_fps > 120
                 || previous != (p.cfg.monitor_index, p.cfg.monitor_id.clone()) {
                 if p.key <= 12 {
                     p.key = 0x600 + 0x6f + p.key.max(1);
@@ -1268,7 +1277,10 @@ impl App {
                             self.deleting.contains(&c.path),
                         ) {
                             gallery::Action::Open => {
-                                self.editor = Some(editor::Editor::new(c.clone(), &self.p))
+                                let mut editor = editor::Editor::new(c.clone(), &self.p);
+                                editor.nav.index = clips.iter().position(|item| item.path == c.path).unwrap_or(0);
+                                editor.nav.paths = clips.iter().map(|item| item.path.clone()).collect();
+                                self.editor = Some(editor)
                             }
                             gallery::Action::Delete => self.pending_delete = Some(c.clone()),
                             gallery::Action::Star => {
@@ -1517,6 +1529,21 @@ impl eframe::App for App {
                     if let Some(e) = &mut self.editor {
                         if e.show(ui, &mut self.p) {
                             self.editor = None
+                        } else if let Some(idx) = e.nav.target.take() {
+                            let path = &e.nav.paths[idx];
+                            if let Some(clip) = self.clips.iter().find(|c| &c.path == path && std::path::Path::new(path).is_file()).cloned() {
+                                let mut nav = std::mem::take(&mut e.nav);
+                                nav.index = idx;
+                                // Stop playback and persist edits before starting the next decoder.
+                                drop(self.editor.take());
+                                let mut next = editor::Editor::new(clip, &self.p);
+                                next.nav = nav;
+                                self.editor = Some(next);
+                            } else {
+                                e.nav.paths.remove(idx);
+                                if idx < e.nav.index { e.nav.index -= 1; }
+                            }
+                            ctx.request_repaint();
                         }
                     } else {
                         self.gallery(ui)
