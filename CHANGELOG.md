@@ -1,5 +1,25 @@
 # Changelog
 
+## Clipify 4.0.3
+
+### Updating from 4.0.2
+
+Save your replay, finish any full recording and close the editor. **Leave Mixer running** so it reopens with Clipify. In **Settings → System**, check for updates, download 4.0.3 and choose **Install and restart**. Approve the Windows prompt if shown. Audio will pause briefly. Clipify restores your previous replay state.
+
+Installing or upgrading to 4.0.3 turns on **Start with Windows**, even if you previously turned it off. You can switch it off again under **Settings → System**.
+
+### Discord Rich Presence
+
+Clipify now shows what you are clipping in your Discord status, such as **Clipping VALORANT with Clipify**, with the game's artwork and a link to Clipify. Without a detected game it says **Clipping with Clipify**. The status is on by default. Turn it off under **Settings → Discord**.
+
+- The game stays in your status when you tab out and disappears after you close it. Clipify checks every five seconds.
+- **Detected games** lists 14 supported games. Turn off any game you do not want to show by name.
+- **Your games** adds other games. Pick a running program or enter its .exe, then choose a name and an optional picture link.
+- **Show above games** ranks Clipify above the game's own status while you play. Discord then says “Competing in” instead of “Playing”. The game's status can still appear below it.
+- **Get Clipify button** shows or hides the link to GitHub.
+
+For a manual install, quit both apps from the tray and run **Clipify-Setup-4.0.3-x64.exe**.
+
 ## Clipify 4.0.2
 
 ### Updating from 4.0.1
