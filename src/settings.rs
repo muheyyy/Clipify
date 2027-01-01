@@ -140,13 +140,6 @@ pub(super) fn symbol(ui: &Ui, i: usize, o: Pos2, c: Color32) {
             ]);
             line(&[(0., 5.), (0., 8.)]);
         }
-        11 => {
-            boxy(0., -1., 17., 12.);
-            line(&[(-4., 5.), (-6., 8.), (0., 5.)]);
-            for x in [-3.5, 3.5] {
-                p.circle_filled(xy(x, -1.), 1.6, c);
-            }
-        }
         _ => {
             p.add(Shape::convex_polygon(
                 vec![xy(-7., -10.), xy(10., 0.), xy(-7., 10.)],
@@ -318,89 +311,6 @@ fn caption(ui: &mut Ui, s: &str) {
             .color(muted(ui)),
     );
 }
-fn field<'a>(ui: &Ui, text: &'a mut String, hint: &str) -> TextEdit<'a> {
-    TextEdit::singleline(text)
-        .margin(Margin::symmetric(8, 6))
-        .hint_text(RichText::new(hint).color(muted(ui).gamma_multiply(0.6)))
-}
-/// Games the user added to the Discord presence, and the form to add one.
-fn custom_games(ui: &mut Ui, d: &mut discord::Settings, de: bool) {
-    let t = |a, b| if de { b } else { a };
-    let form = Id::new("discord_add_game");
-    let mut draft: discord::CustomGame = ui.data(|m| m.get_temp(form)).unwrap_or_default();
-    group(ui, |ui| {
-        let mut remove = None;
-        for (i, game) in d.custom.iter().enumerate() {
-            ui.push_id(&game.exe, |ui| {
-                row(ui, &game.name, &game.exe, 150., |ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if art::text_button(ui, t("Remove", "Entfernen"), false).clicked() {
-                            remove = Some(i);
-                        }
-                        let mut on = !d.hidden.contains(&game.name);
-                        switch(ui, &mut on);
-                        if on {
-                            d.hidden.remove(&game.name);
-                        } else {
-                            d.hidden.insert(game.name.clone());
-                        }
-                    });
-                });
-            });
-        }
-        if let Some(i) = remove {
-            d.remove(i);
-        }
-        row(ui, t("Program", "Programm"), t("Pick a running game or enter its .exe.", "Laufendes Spiel wählen oder .exe eintragen."), 330., |ui| {
-            let edit = field(ui, &mut draft.exe, "game.exe").desired_width(ui.available_width() - 158.);
-            ui.add(edit);
-            ComboBox::from_id_salt("discord_running").width(130.).selected_text(t("Running…", "Laufende…")).show_ui(ui, |ui| {
-                // Listing processes every frame would be wasteful.
-                let cache = Id::new("discord_running_list");
-                let now = ui.input(|i| i.time);
-                let list = match ui.data(|m| m.get_temp::<(f64, Vec<String>)>(cache)) {
-                    Some((at, list)) if now - at < 3. => list,
-                    _ => {
-                        let list = foreground::windowed_programs();
-                        ui.data_mut(|m| m.insert_temp(cache, (now, list.clone())));
-                        list
-                    }
-                };
-                for exe in list {
-                    if ui.selectable_label(draft.exe == exe, &exe).clicked() {
-                        draft.exe = exe;
-                    }
-                }
-            });
-        });
-        row(ui, t("Name in Discord", "Name in Discord"), t("Leave empty to use the file name.", "Leer lassen, um den Dateinamen zu verwenden."), 330., |ui| {
-            let edit = field(ui, &mut draft.name, "").desired_width(ui.available_width() - 20.).char_limit(80);
-            ui.add(edit);
-        });
-        row(ui, t("Picture link (optional)", "Bild-Link (optional)"), t("Starts with https://. Without one the Clipify logo is shown.", "Beginnt mit https://. Ohne Link erscheint das Clipify-Logo."), 330., |ui| {
-            let edit = field(ui, &mut draft.image, "https://").desired_width(ui.available_width() - 20.).char_limit(256);
-            ui.add(edit);
-        });
-        let parsed = discord::CustomGame::parse(&draft.name, &draft.exe, &draft.image);
-        let duplicate = parsed.as_ref().is_some_and(|g| d.custom.iter().any(|c| c.exe == g.exe));
-        let hint = if duplicate {
-            t("This program is already in your list.", "Dieses Programm steht schon in deiner Liste.")
-        } else {
-            t("Shown as long as the game is running.", "Wird angezeigt, solange das Spiel läuft.")
-        };
-        row(ui, t("Add game", "Spiel hinzufügen"), hint, 150., |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(parsed.is_some() && !duplicate, |ui| {
-                    if art::text_button(ui, t("Add", "Hinzufügen"), false).clicked() {
-                        d.custom.extend(parsed);
-                        draft = Default::default();
-                    }
-                });
-            });
-        });
-    });
-    ui.data_mut(|m| m.insert_temp(form, draft));
-}
 impl App {
     pub(super) fn options(&mut self, ctx: &Context) {
         let de = self.p.de;
@@ -415,7 +325,6 @@ impl App {
                 "Speicher",
                 "System",
                 "Aussehen",
-                "Discord",
             ]
         } else {
             [
@@ -427,12 +336,11 @@ impl App {
                 "Storage",
                 "System",
                 "Appearance",
-                "Discord",
             ]
         };
         let small = ctx.screen_rect().width() < 1040.;
         let side = if small { 190. } else { 222. };
-        let nav_height=((ctx.available_rect().height()-184.)/9.).clamp(25.,36.);
+        let nav_height=((ctx.available_rect().height()-184.)/8.).clamp(25.,36.);
         SidePanel::left("nav")
             .exact_width(side)
             .resizable(false)
@@ -481,8 +389,7 @@ impl App {
                             "shortcut keys speichern",
                             "folder path ordner spiel",
                             "logs tray version diagnose updates github aktualisierung autostart start windows sign in minimized minimiert smart idle pause inaktivität ruhemodus",
-                            "color theme design farbe vorschau",
-                            "discord rich presence status game games spiele activity aktivität button"
+                            "color theme design farbe vorschau"
                         ][i]
                     )
                     .to_lowercase()
@@ -509,7 +416,7 @@ impl App {
                             },
                         );
                     }
-                    if i<8 && self.p.setup_pending & (1u8 << i) != 0{
+                    if self.p.setup_pending & (1u8 << i) != 0{
                         ui.painter().circle_filled(r.right_center()-vec2(14.,0.),4.,rgb(0xff485c));
                     }
                     let c = if active {
@@ -521,7 +428,7 @@ impl App {
                     };
                     symbol(
                         ui,
-                        if i==8{11}else{i},
+                        i,
                         r.left_center() + vec2(19., 0.),
                         if active {
                             ui.visuals().selection.bg_fill
@@ -563,7 +470,7 @@ ui.horizontal(|ui|{
     let (r,_)=ui.allocate_exact_size(vec2(32.,32.),Sense::hover());
     let accent=ui.visuals().selection.bg_fill;
     ui.painter().rect_filled(r,10,accent.gamma_multiply(0.13));
-    symbol(ui,if self.section==8{11}else{self.section},r.center(),accent);
+    symbol(ui,self.section,r.center(),accent);
     ui.heading(RichText::new(names[self.section]).font(FontId::new(21.,heading_family())).strong());
 });
 ui.add_space(5.);
@@ -695,26 +602,6 @@ row(ui,t("Diagnostics","Diagnose"),&format!("{:.1} fps   ·   {} {}",self.stats.
 row(ui,t("Memory usage","Arbeitsspeicher"),t("Total RAM includes the replay buffer.","Der Replay-Puffer ist im Gesamtwert enthalten."),230.,|ui|{ui.label(format!("{} MiB  ·  {} MiB {}",self.stats.process_rss_bytes>>20,self.stats.ring_bytes>>20,t("replay","Puffer")));});
 row(ui,t("Close to system tray","Im Infobereich behalten"),t("Keep recording when you close the window.","Beim Schließen weiter aufnehmen."),40.,|ui|switch(ui,&mut self.p.tray));});
 ui.add_space(10.);if ui.button(RichText::new(t("Quit Clipify","Clipify beenden")).color(tone(ui,0xff8585,0xb82b33))).clicked(){self.quit=true;ctx.send_viewport_cmd(ViewportCommand::Close);}},
-8=>{
-let d=&mut self.p.discord;
-caption(ui,"Rich Presence");
-group(ui,|ui|{
-row(ui,t("Show in Discord","In Discord anzeigen"),t("Show that you are clipping. Changes apply within 5 seconds.","Zeigt, dass du Clips aufnimmst. Änderungen gelten nach bis zu 5 Sekunden."),40.,|ui|switch(ui,&mut d.enabled));
-row(ui,t("Get Clipify button","Button „Get Clipify“"),t("Link to Clipify on GitHub.","Link zu Clipify auf GitHub."),40.,|ui|switch(ui,&mut d.button));
-row(ui,t("Show above games","Vor Spielen anzeigen"),t("Puts Clipify first while you play. Discord then says “Competing in” instead of “Playing”.","Zeigt Clipify beim Spielen zuerst. In Discord steht dann „Competing in“ statt „Playing“."),40.,|ui|switch(ui,&mut d.on_top));
-});
-caption(ui,t("Detected games","Erkannte Spiele"));
-ui.add_enabled_ui(d.enabled,|ui|group(ui,|ui|{
-for (name,..) in discord::GAMES{
-    row(ui,name,t("Show this game by name.","Dieses Spiel mit Namen anzeigen."),40.,|ui|{
-        let mut on=!d.hidden.contains(*name);
-        switch(ui,&mut on);
-        if on{d.hidden.remove(*name);}else{d.hidden.insert((*name).to_owned());}
-    });
-}
-}));
-caption(ui,t("Your games","Eigene Spiele"));
-ui.add_enabled_ui(d.enabled,|ui|custom_games(ui,d,de));},
 _=>{caption(ui,t("Theme","Design"));themes::picker(ui,&mut self.p);group(ui,|ui|{
 
 row(ui,t("Accent color","Akzentfarbe"),t("Buttons, switches and trim markers.","Schaltflächen, Schalter und Schnittmarken."),206.,|ui|{for col in [[141,123,255],[66,154,255],[36,182,144],[246,135,72],[236,99,137]]{let (r,b)=ui.allocate_exact_size(vec2(25.,26.),Sense::click());ui.painter().circle_filled(r.center(),9.,Color32::from_rgb(col[0],col[1],col[2]));if col==self.p.accent{ui.painter().circle_stroke(r.center(),11.5,Stroke::new(1.5_f32,muted(ui)));}if b.clicked(){self.p.accent=col;}}ui.color_edit_button_srgb(&mut self.p.accent);});

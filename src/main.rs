@@ -2,7 +2,6 @@
 mod art;
 mod audio_ui;
 mod chrome;
-mod discord;
 mod idle;
 mod mixer;
 mod feedback;
@@ -110,7 +109,6 @@ struct Pref {
     details: bool,
     compact: bool,
     round: u8,
-    discord: discord::Settings,
     tray: bool,
     key: u32,
     mute: bool,
@@ -173,7 +171,6 @@ impl Default for Pref {
             details: true,
             compact: false,
             round: 8,
-            discord: Default::default(),
             tray: false,
             key: 0x677,
             mute: false,
@@ -710,7 +707,6 @@ fn main() -> eframe::Result {
                     log(&e.to_string());
                 }
             }
-            discord::spawn(&p.discord);
             let (tx, jobs) = channel();
             let (events, rx) = channel();
             let _ = tx.send(Job::Feedback(p.save_volume, p.de, p.save_sound));
@@ -1568,7 +1564,6 @@ impl eframe::App for App {
         }
         let json = |p: &Pref| serde_json::to_vec_pretty(p).unwrap();
         if json(&old) != json(&self.p) {
-            discord::apply(&self.p.discord);
             if (old.smart_idle,old.idle_minutes)!=(self.p.smart_idle,self.p.idle_minutes) {
                 let _=self.idle_config.send(self.p.smart_idle.then_some(self.p.idle_minutes));
             }

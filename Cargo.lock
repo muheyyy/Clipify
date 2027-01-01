@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "clipify-native"
-version = "4.0.3"
+version = "4.0.2"
 dependencies = [
  "base64",
  "chrono",
